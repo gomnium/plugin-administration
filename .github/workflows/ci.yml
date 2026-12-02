@@ -5,6 +5,8 @@ permissions:
 
 jobs:
   backend:
+    outputs:
+      coverage: ${{ steps.go_coverage.outputs.percentage }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -13,6 +15,7 @@ jobs:
           go-version: '1.27.4'
       - run: go test -mod=readonly -race -coverpkg=./backend/... -coverprofile=coverage.out ./backend/...
       - uses: gomnium/Gomnium/.github/actions/go-coverage@main
+        id: go_coverage
         with:
           profile: coverage.out
 
@@ -55,3 +58,12 @@ jobs:
           tag=latest
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then tag=next; fi
           npm publish --access public --tag "$tag"
+
+  coverage-badge:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.event_name != 'pull_request'
+    needs: backend
+    permissions:
+      contents: write
+    uses: gomnium/Gomnium/.github/workflows/coverage-badge.yml@main
+    with:
+      percentage: ${{ needs.backend.outputs.coverage }}

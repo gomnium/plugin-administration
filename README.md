@@ -1,5 +1,7 @@
 # Gomnium Monitor
 
+[![Go coverage](https://raw.githubusercontent.com/gomnium/plugin-monitor/coverage-badge/go-coverage.svg)](https://github.com/gomnium/plugin-monitor/actions/workflows/ci.yml)
+
 Monitor adds the Settings application to a Gomnium host. It provides live SQL pool and cache statistics, a scheduler dashboard, and per-job outcome and error details. The Go backend, English and German messages, and Vue implementation ship together.
 
 ## Install
