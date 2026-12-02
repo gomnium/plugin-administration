@@ -1,5 +1,5 @@
 {
-  "name": "@gomnium/monitor-vue",
+  "name": "@gomnium/plugin-monitor-vue",
   "version": "0.2.1",
   "type": "module",
   "license": "MIT",
@@ -17,5 +17,10 @@
   },
   "scripts": {
     "test": "node --experimental-strip-types --test tests/*.test.ts"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gomnium/plugin-monitor.git",
+    "directory": "frontend/vue"
   }
 }

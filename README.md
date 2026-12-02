@@ -8,7 +8,7 @@ Pin a release of this repository in your application. The skeleton uses a Git su
 
 1. Require the Go module `github.com/gomnium/plugin-monitor`. For a submodule install, use a Go module replacement pointing to its root.
 2. Import its `/backend` package as `monitor`. Register `monitor.Plugin(app, cfg, authorization.Require(monitor.ReadPermission))`. The host supplies its initialized server, provider configuration and permission middleware.
-3. Add the npm dependency `@gomnium/monitor-vue` from the checkout’s `frontend/vue` directory. Import `monitorPlugin` and register `monitorPlugin(icon)` with your Gomnium Vue application host. The package exports Vue source for Vite to compile and shares the host's Vue, Vuetify and Gomnium instances.
+3. Add the npm dependency `@gomnium/plugin-monitor-vue` from the checkout’s `frontend/vue` directory. Import `monitorPlugin` and register `monitorPlugin(icon)` with your Gomnium Vue application host. The package exports Vue source for Vite to compile and shares the host's Vue, Vuetify and Gomnium instances.
 4. Enable `settings` in the host's plugins array and grant `settings:read` to the appropriate roles. Publish the catalog returned by `backend/monitoringtext.Messages(language)` alongside the host's own messages.
 
 The install ID, permission, and existing read endpoints (`/api/settings/overview` and `/api/settings/scheduler`) are stable across the extraction. Cache size counts measurable payload bytes. Scheduler failures are retained for the lifetime of the running provider. Disabling the plugin unmounts its endpoints. It owns no database tables.
