@@ -15,6 +15,13 @@ interface Cache { name: string; available: boolean; entries: number; hits: numbe
 interface AttentionNotice {
   id: string; titleKey: string; detail?: string; since?: string; path?: string; critical?: boolean; scheduler?: boolean
 }
+export function attentionBadges(items: AttentionNotice[] = []) {
+  const critical = items.some(item => item.critical)
+  return {
+    'settings.dashboard': {count:items.length, color:critical ? 'error' as const : 'warning' as const},
+    'settings.scheduler': {count:items.filter(item => item.scheduler && item.critical).length, color:'error' as const}
+  }
+}
 interface Overview {
   attention?: AttentionNotice[]
   databases: Pool[]

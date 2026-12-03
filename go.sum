@@ -69,8 +69,8 @@ github.com/go-openapi/inflect v0.19.0 h1:9jCH9scKIbHeV9m12SmPilScz6krDxKRasNNSNP
 github.com/go-openapi/inflect v0.19.0/go.mod h1:lHpZVlpIQqLyKwJ4N+YSc9hchQy/i12fJykb83CRBH4=
 github.com/go-viper/mapstructure/v2 v2.5.0 h1:vM5IJoUAy3d7zRSVtIwQgBj7BiWtMPfmPEgAXnvj1Ro=
 github.com/go-viper/mapstructure/v2 v2.5.0/go.mod h1:oJDH3BJKyqBA2TXFhDsKDGDTlndYOZ6rGS0BRZIxGhM=
-github.com/gomnium/gomnium v0.0.0-20261202111844-8a8434bae98a h1:diNLkRMZZw/AwZFkvaOSg4QPiwsezngEMcW+VjQbjSE=
-github.com/gomnium/gomnium v0.0.0-20261202111844-8a8434bae98a/go.mod h1:DdipgtYnWItSdbtP5qW4kMo9u0P296mNOc3h2zN5mew=
+github.com/gomnium/gomnium v0.0.0-20261203160005-0a7544d7e0fc h1:6EdXCKqTDI46ChfiFgO+NRAdR8cilktPE75DiYsF4WQ=
+github.com/gomnium/gomnium v0.0.0-20261203160005-0a7544d7e0fc/go.mod h1:DdipgtYnWItSdbtP5qW4kMo9u0P296mNOc3h2zN5mew=
 github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=
 github.com/google/go-cmp v0.7.0/go.mod h1:pXiqmnSA92OHEEa9HXL2W4E7lf9JzCmGVUdgjX3N/iU=
 github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=

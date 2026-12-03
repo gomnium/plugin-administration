@@ -1,5 +1,5 @@
-// Package monitor supplies the operational dashboard and scheduler APIs.
-package monitor
+// Package administration exposes account administration and operational monitoring.
+package administration
 
 import (
 	"maps"

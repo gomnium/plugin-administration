@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { VAlert, VBtn, VChip, VProgressLinear, VTable } from 'vuetify/components'
-import { useGomniumLocale, useTranslate } from '@gomnium/vue'
+import { GomniumRefreshButton, useGomniumDateFormat, useGomniumLocale, useTranslate } from '@gomnium/vue'
 import type { MonitoringPage, MonitoringSource } from './monitoring.js'
 
 const props = defineProps<{ page: MonitoringPage; source: MonitoringSource }>()
-const emit = defineEmits<{ select: [page: MonitoringPage] }>()
+const emit = defineEmits<{ select: [page: MonitoringPage]; attention: [items: Awaited<ReturnType<MonitoringSource['overview']>>['attention']]; schedulerRefreshed:[signal:AbortSignal] }>()
 const t = useTranslate(), locale = useGomniumLocale()
 const overview = ref<Awaited<ReturnType<MonitoringSource['overview']>>>()
 const detail = ref<Awaited<ReturnType<MonitoringSource['scheduler']>>>()
@@ -15,22 +15,21 @@ watch(() => [props.source, props.page, revision.value], async (_, __, onCleanup)
   onCleanup(() => request.abort())
   busy.value = true
   failed.value = false
-  overview.value = undefined
-  detail.value = undefined
+
   try {
     if (props.page === 'settings.dashboard') {
       const result = await props.source.overview(request.signal)
-      if (!request.signal.aborted) overview.value = result
+      if (!request.signal.aborted) { overview.value = result; emit('attention',result.attention) }
     } else {
       const result = await props.source.scheduler(request.signal)
-      if (!request.signal.aborted) detail.value = result
+      if (!request.signal.aborted) { detail.value = result; emit('schedulerRefreshed',request.signal) }
     }
   } catch { if (!request.signal.aborted) failed.value = true }
   finally { if (!request.signal.aborted) busy.value = false }
 }, { immediate: true })
-const dates = computed(() => new Intl.DateTimeFormat(locale?.language.value, { dateStyle: 'medium', timeStyle: 'medium' }))
+const formatDate = useGomniumDateFormat()
 const percent = computed(() => new Intl.NumberFormat(locale?.language.value, { style: 'percent', maximumFractionDigits: 1 }))
-const date = (value?: string) => value ? dates.value.format(new Date(value)) : '—'
+const date = (value?: string) => formatDate(value, 'datetime')
 function isLocalPath(path: string) {
   return path.startsWith('/') && !path.startsWith('//') && !/[\\\r\n\t]/.test(path)
 }
@@ -40,22 +39,22 @@ const failures = computed(() => (detail.value?.jobs ?? []).filter(job => job.las
 <template>
   <section class="gm-monitor">
     <header><h1>{{ t(page === 'settings.dashboard' ? 'monitor.dashboard' : 'monitor.scheduler') }}</h1>
-      <VBtn variant="outlined" size="small" :disabled="busy" @click="revision++">{{ t('monitor.refresh') }}</VBtn>
+      <GomniumRefreshButton :busy="busy" :refresh="() => { revision++ }" />
     </header>
     <VProgressLinear v-if="busy" indeterminate :aria-label="t('ui.loading')" />
     <VAlert v-else-if="failed" type="error">{{ t('monitor.unavailable') }}</VAlert>
-    <template v-else-if="overview">
-      <section v-if="overview.attention" class="gm-jobs" aria-labelledby="gm-attention-heading">
+    <template v-else-if="page === 'settings.dashboard' && overview">
+      <section v-if="overview.attention?.length" class="gm-jobs" aria-labelledby="gm-attention-heading">
         <h2 id="gm-attention-heading">{{ t('monitor.attention') }}</h2>
-        <p v-if="!overview.attention.length">{{ t('monitor.attention_clear') }}</p>
-        <ul v-else class="gm-attention-list">
+        <ul class="gm-attention-list">
           <li v-for="item in overview.attention" :key="item.id">
-            <VChip size="small" :color="item.critical ? 'error' : 'warning'">{{ t(item.critical ? 'monitor.critical' : 'monitor.warning') }}</VChip>
+            <VAlert :type="item.critical ? 'error' : 'warning'" variant="tonal">
             <div><b>{{ t(item.titleKey) }}</b><p v-if="item.detail">{{ item.detail }}</p>
               <small v-if="item.since">{{ t('monitor.since') }} <time :datetime="item.since">{{ date(item.since) }}</time></small>
             </div>
             <VBtn v-if="item.scheduler" variant="text" size="small" @click="emit('select','settings.scheduler')">{{ t('monitor.open_scheduler') }}</VBtn>
             <VBtn v-else-if="item.path && isLocalPath(item.path)" :href="item.path" variant="text" size="small">{{ t('monitor.open_details') }}</VBtn>
+            </VAlert>
           </li>
         </ul>
       </section>
@@ -87,10 +86,14 @@ const failures = computed(() => (detail.value?.jobs ?? []).filter(job => job.las
       </article>
       </div>
     </template>
-    <template v-if="detail">
+    <template v-else-if="page === 'settings.scheduler' && detail">
+      <section v-if="failures.length" class="gm-jobs"><h2>{{ t('monitor.latest_errors') }}</h2>
+        <VAlert v-for="job in failures" :key="job.id" :type="job.outcome === 'failed' ? 'error' : 'info'" variant="tonal" class="mb-2"><b>{{ job.name || job.id }}</b> · {{ date(job.lastFailedAt) }}
+          <p>{{ job.lastError || t('monitor.failed') }}</p></VAlert>
+      </section>
       <section class="gm-jobs"><h2>{{ t('monitor.jobs') }} <small>{{ t('monitor.' + detail.status) }}</small></h2>
         <p v-if="!detail.jobs.length">{{ t('monitor.no_jobs') }}</p>
-        <VTable v-else density="comfortable"><thead><tr>
+        <VTable hover v-else density="comfortable"><thead><tr>
           <th v-for="key in ['job','schedule','outcome','runs','failures','last_run','next']" :key="key">{{ t('monitor.' + key) }}</th>
         </tr></thead><tbody><tr v-for="job in detail.jobs" :key="job.id">
           <td>{{ job.name || job.id }}</td><td>{{ t('monitor.' + job.schedule) }}</td>
@@ -98,11 +101,7 @@ const failures = computed(() => (detail.value?.jobs ?? []).filter(job => job.las
           <td>{{ job.runs }}</td><td>{{ job.failures }}</td><td>{{ date(job.lastCompleted) }}</td><td>{{ date(job.nextRun) }}</td>
         </tr></tbody></VTable>
       </section>
-      <section class="gm-jobs"><h2>{{ t('monitor.latest_errors') }}</h2>
-        <p v-if="!failures.length">{{ t('monitor.no_errors') }}</p>
-        <div v-for="job in failures" :key="job.id" class="gm-job-error"><b>{{ job.name || job.id }}</b> · {{ date(job.lastFailedAt) }}
-          <p>{{ job.lastError || t('monitor.failed') }}</p></div>
-      </section>
+
     </template>
   </section>
 </template>
@@ -112,7 +111,7 @@ const failures = computed(() => (detail.value?.jobs ?? []).filter(job => job.las
 .gm-monitor header { margin-block:.5rem 1.25rem; }
 .gm-monitor h1 { font-size:clamp(1.55rem,3vw,2.15rem); line-height:1.2; }
 .gm-monitor h2 { font-size:1.1rem; }
-.gm-monitor small { font-weight:500; font-size:.8rem; color:rgb(var(--v-theme-on-surface-variant)); }
+.gm-monitor small { font-weight:500; font-size:.8rem; color:rgba(var(--v-theme-on-surface),.82); }
 .gm-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(17rem,100%),1fr)); gap:1rem; }
 .gm-metrics article,.gm-jobs { padding:1.25rem; border:1px solid rgba(var(--v-border-color),.15); border-radius:.75rem; background:rgb(var(--v-theme-surface)); }
 .gm-metrics strong { display:block; font-size:2.5rem; color:rgb(var(--v-theme-primary)); line-height:1.15; margin-top:1.25rem; }

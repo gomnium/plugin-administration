@@ -1,6 +1,6 @@
-# Maintaining Monitor
+# Maintaining Administration
 
-The [plugin README](../../README.md) supplies the Monitor reference on gomnium.dev. Update it when installation, permissions or the attention-check API changes. Keep repository maintenance notes in this directory.
+The [plugin README](../../README.md) supplies the Administration reference on gomnium.dev. Update it when installation, permissions or the attention-check API changes. Keep repository maintenance notes in this directory.
 
 ## Verify the plugin
 
