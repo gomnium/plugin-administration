@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/DATA-DOG/go-sqlmock v1.5.2
-	github.com/gomnium/gomnium v0.0.0-20261202111844-8a8434bae98a
+	github.com/gomnium/gomnium v0.0.0-20261203160005-0a7544d7e0fc
 	github.com/google/uuid v1.6.0
 )
 
