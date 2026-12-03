@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { monitoringApplication, monitoringSource } from '../monitoring.ts'
+import { attentionBadges, monitoringApplication, monitoringSource } from '../monitoring.ts'
 
 test('Settings opens on the dashboard and exposes scheduler details', () => {
   const menu = monitoringApplication(key => key ?? '', 'icon')
@@ -20,4 +20,11 @@ test('both monitoring requests use the host client and forward cancellation', as
   await source.overview(signal)
   await source.scheduler(signal)
   assert.deepEqual(calls, ['/api/settings/overview', '/api/settings/scheduler'])
+})
+
+test('dashboard counts all findings and scheduler counts only current job errors', () => {
+  const values=attentionBadges([{id:'app/one',titleKey:'one',critical:true},{id:'scheduler/status',titleKey:'paused',scheduler:true},{id:'scheduler/job/a',titleKey:'failed',scheduler:true,critical:true}])
+  assert.deepEqual(values['settings.dashboard'],{count:3,color:'error'})
+  assert.deepEqual(values['settings.scheduler'],{count:1,color:'error'})
+  assert.equal(attentionBadges([])['settings.scheduler'].count,0)
 })

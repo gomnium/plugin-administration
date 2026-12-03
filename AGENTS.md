@@ -1,4 +1,4 @@
-# Working on Monitor
+# Working on Administration
 
 The [Go entry point](backend/plugin.go) registers permissions and API routes. The [Vue entry point](frontend/vue/index.ts) registers the dashboard with the host application. Keep their installation contract in the [public reference](README.md).
 

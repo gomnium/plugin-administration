@@ -1,10 +1,11 @@
-module github.com/gomnium/plugin-monitor
+module github.com/gomnium/plugin-administration
 
 go 1.27.0
 
 require (
 	github.com/DATA-DOG/go-sqlmock v1.5.2
 	github.com/gomnium/gomnium v0.0.0-20261202111844-8a8434bae98a
+	github.com/google/uuid v1.6.0
 )
 
 require (
@@ -12,7 +13,6 @@ require (
 	github.com/felixge/httpsnoop v1.1.0 // indirect
 	github.com/go-co-op/gocron/v2 v2.23.0 // indirect
 	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
-	github.com/google/uuid v1.6.0 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
 	github.com/jackc/pgx/v5 v5.11.0 // indirect
