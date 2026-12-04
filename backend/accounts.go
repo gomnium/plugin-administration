@@ -22,9 +22,36 @@ import (
 
 // Administration extends the existing settings installation with independently
 // authorized account administration. Plugin remains the monitoring-only install.
-func Administration(s *server.Server, cfg server.Config, monitorRead router.Middleware, accounts *admin.Service, buildGrid func(int, *controller.BoundAction, *controller.BoundAction) (*grid.Grid, error), keys *keys.Store, checks ...AttentionCheck) application.Plugin {
-	p := Plugin(s, cfg, monitorRead, checks...)
+func Administration(s *server.Server, cfg server.Config, monitorRead router.Middleware, accounts *admin.Service, buildGrid func(int, *controller.BoundAction, *controller.BoundAction, *controller.BoundAction) (*grid.Grid, error), keys *keys.Store, checks ...AttentionCheck) application.Plugin {
+	return administrationWithMonitor(Plugin(s, cfg, monitorRead, checks...), s, cfg, accounts, buildGrid, keys)
+}
+
+// AdministrationWithUptimeSettings uses a separate permission guard for configuring probes.
+func AdministrationWithUptimeSettings(s *server.Server, cfg server.Config, monitorRead, manage router.Middleware, accounts *admin.Service, buildGrid func(int, *controller.BoundAction, *controller.BoundAction, *controller.BoundAction) (*grid.Grid, error), keys *keys.Store, checks ...AttentionCheck) application.Plugin {
+	return administrationWithMonitor(monitoringPlugin(s, cfg, monitorRead, manage, checks...), s, cfg, accounts, buildGrid, keys)
+}
+
+// AdministrationWithDatabaseUptime mounts the persistent uptime grid and its scheduler.
+func AdministrationWithDatabaseUptime(s *server.Server, cfg server.Config, authorizer *rbac.Authorizer, permission string, monitorRead, manage router.Middleware, accounts *admin.Service, buildGrid func(int, *controller.BoundAction, *controller.BoundAction, *controller.BoundAction) (*grid.Grid, error), keys *keys.Store, checks ...AttentionCheck) application.Plugin {
+	monitor := monitoringWithStorage(s, cfg, monitorRead, manage, &uptimeAccess{authorizer, permission}, checks...)
+	return administrationWithMonitor(monitor, s, cfg, accounts, buildGrid, keys)
+}
+func administrationWithMonitor(p application.Plugin, s *server.Server, cfg server.Config, accounts *admin.Service, buildGrid func(int, *controller.BoundAction, *controller.BoundAction, *controller.BoundAction) (*grid.Grid, error), keys *keys.Store) application.Plugin {
 	p.ID = "administration"
+	p.Permissions = map[string]string{
+		admin.StatusPermission:     "Enable or disable sign-in for an account.",
+		admin.InactivityPermission: "Read and change the inactivity policy used to disable dormant accounts.",
+		admin.PasswordPermission:   "Reset an account’s local password.",
+		admin.RevokePermission:     "Sign the account out of its active sessions.",
+		admin.ProfilePermission:    "Change an account’s contact profile.",
+	}
+	p.Pages = []application.Page{
+		{MenuPosition: 10, MenuTitleKey: "admin.users", ID: "administration.accounts", Title: "Users & sessions", Permission: admin.ReadPermission, Grid: "accounts"},
+		{MenuPosition: 20, MenuTitleKey: "keys.title", ID: "administration.service-accounts", Title: "Service accounts", Permission: apikey.ReadPermission, Grid: "service_accounts"},
+		{MenuPosition: 100, MenuTitleKey: "monitor.dashboard", MenuSection: "Monitoring", MenuSectionKey: "admin.monitoring", ID: "settings.dashboard", Title: "Dashboard", Permission: ReadPermission},
+		{MenuPosition: 110, MenuTitleKey: "monitor.scheduler", ID: "settings.scheduler", Title: "Scheduler", Permission: ReadPermission},
+		{MenuPosition: 120, MenuTitleKey: "monitor.uptime", ID: "settings.uptime", Title: "Uptime", Permission: ReadPermission, Grid: "uptime_checks"},
+	}
 	monitorMount := p.Mount
 	p.AnyPermission = append(p.AnyPermission, admin.ReadPermission, apikey.ReadPermission)
 	p.ActionPermissions = []string{apikey.ManagePermission, admin.CreatePermission, admin.RevokePermission, admin.StatusPermission, admin.ProfilePermission, admin.PasswordPermission, admin.InactivityPermission}
@@ -51,7 +78,7 @@ func Administration(s *server.Server, cfg server.Config, monitorRead router.Midd
 		}{
 			{"create", "POST", "/accounts", "Add user", api.create},
 			{"summary", "GET", "/accounts/summary", "Account totals", api.summary},
-			{"schema", "GET", "/accounts/grid/schema", "Grid schema", func(c *controller.Context) error { return api.grid.SchemaAction(c) }},
+			{"schema", "GET", "/accounts/grid/schema", "Grid schema", func(c *controller.Context) error { return api.grid.ViewSchemaAction(c, grid.Table) }},
 			{"query", "POST", "/accounts/grid/query", "Grid query", func(c *controller.Context) error { return api.grid.QueryAction(c) }},
 			{"details", "GET", "/accounts/{id}", "View account", api.detail},
 			{"edit", "PATCH", "/accounts/{id}/profile", "Edit profile", api.profile},
@@ -84,7 +111,44 @@ func Administration(s *server.Server, cfg server.Config, monitorRead router.Midd
 			if err != nil {
 				return nil, err
 			}
-			if err = action.Handle(group, route.method, route.path, router.RouteOptions{Name: "accounts." + route.id}); err != nil {
+			required := []string{admin.ReadPermission}
+			switch route.id {
+			case "create":
+				required = append(required, admin.CreatePermission)
+			case "edit":
+				required = append(required, admin.ProfilePermission)
+			case "status":
+				required = append(required, admin.StatusPermission)
+			case "reset_password":
+				required = append(required, admin.PasswordPermission)
+			case "revoke":
+				required = append(required, admin.RevokePermission)
+			case "inactivity", "set_inactivity":
+				required = append(required, admin.InactivityPermission)
+			}
+			options := router.RouteOptions{Permissions: required, Name: "accounts." + route.id}
+			switch route.id {
+			case "schema", "query", "create", "details", "edit":
+				options.Grid = "accounts"
+				options.Wildcard = "/accounts/grid/{grid...}"
+				options.Operation = route.id
+			}
+			if route.id == "status" {
+				options.Grid = "accounts"
+				options.Field = "status"
+			}
+			switch route.id {
+			case "revoke":
+				options.PreviousPattern = route.path
+				route.path = "/accounts/revoke-sessions/{id}"
+			case "reset_password":
+				options.PreviousPattern = route.path
+				route.path = "/accounts/reset-password/{id}"
+			case "status":
+				options.PreviousPattern = route.path
+				route.path = "/accounts/status/{id}"
+			}
+			if err = action.Handle(group, route.method, route.path, options); err != nil {
 				return nil, err
 			}
 			bound[route.id] = action
@@ -101,7 +165,7 @@ func Administration(s *server.Server, cfg server.Config, monitorRead router.Midd
 			if _, err := bindings.Finalize(); err != nil {
 				return err
 			}
-			api.grid, err = buildGrid(cfg.Grid.PageSize, bound["details"], bound["edit"])
+			api.grid, err = buildGrid(cfg.Grid.PageSize, bound["details"], bound["edit"], bound["create"])
 			if err != nil {
 				return err
 			}

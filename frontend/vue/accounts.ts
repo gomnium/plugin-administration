@@ -9,13 +9,14 @@ export function administrationApplication(t: Translate, icon: string, session: S
     items.push({ id: 'administration.service-accounts', title: t('keys.title') })
   }
   if (session.permissions.includes('policy:manage')) {
-    items.push({id:'administration.roles',title:t('admin.roles','Roles')}, {id:'administration.navigation',title:t('admin.navigation','Navigation')}, {id:'administration.translations',title:t('admin.translations','Translations')})
+    items.push({id:'administration.roles',title:t('admin.roles','Roles')}, {id:'administration.routes',title:t('admin.frontend_routes','Routes')}, {id:'administration.navigation',title:t('admin.navigation','Navigation')}, {id:'administration.translations',title:t('admin.translations','Translations')})
   }
   if (session.permissions.includes('settings:read')) {
     items.push(
       { type: 'header', id: 'monitoring', title: t('admin.monitoring') },
       { id: 'settings.dashboard', title: t('monitor.dashboard') },
       { id: 'settings.scheduler', title: t('monitor.scheduler') },
+      { id: 'settings.uptime', title: t('monitor.uptime','Uptime') },
     )
   }
   return { id: 'administration', title: t('admin.title'), icon, items }
@@ -47,15 +48,15 @@ export interface AccountDetail {
 export interface InactivityPolicy { days: number; defaultDays:number; overridden:boolean; scheduled: boolean }
 export const accountsBase = '/api/administration/accounts'
 export function accountsSource(client: Client) {
-  const path = (id: string) => accountsBase + '/' + encodeURIComponent(id)
+  const path = (operation: string, id: string) => accountsBase + '/grid/' + operation + '/id/' + encodeURIComponent(id)
   return {
-    create: (login: string, password: string) => client.request<null>(accountsBase, { method: 'POST', body: { login, password } }),
+    create: (login: string, password: string) => client.request<null>(accountsBase + '/grid/create', { method: 'POST', body: { login, password } }),
     summary: (signal?: AbortSignal) => client.request<AccountSummary>(accountsBase + '/summary', { signal }),
-    detail: (id: string, signal?: AbortSignal) => client.request<AccountDetail>(path(id), { signal }),
-    revoke: (id: string) => client.request<null>(path(id) + '/revoke-sessions', { method: 'POST' }),
-    status: (id: string, disabled: boolean) => client.request<null>(path(id) + '/status', { method: 'PATCH', body: { disabled } }),
-    profile: (id: string, body: ContactProfile) => client.request<null>(path(id) + '/profile', { method: 'PATCH', body }),
-    password: (id: string, password: string) => client.request<null>(path(id) + '/password', { method: 'POST', body: { password } }),
+    detail: (id: string, signal?: AbortSignal) => client.request<AccountDetail>(path('details', id), { signal }),
+    revoke: (id: string) => client.request<null>(accountsBase + '/revoke-sessions/' + encodeURIComponent(id), { method: 'POST' }),
+    status: (id: string, disabled: boolean) => client.request<null>(accountsBase + '/status/' + encodeURIComponent(id), { method: 'PATCH', body: { disabled } }),
+    profile: (id: string, body: ContactProfile) => client.request<null>(path('edit', id), { method: 'PATCH', body }),
+    password: (id: string, password: string) => client.request<null>(accountsBase + '/reset-password/' + encodeURIComponent(id), { method: 'POST', body: { password } }),
     policy: (signal?: AbortSignal) => client.request<InactivityPolicy>(accountsBase + '/inactivity', { signal }),
     setPolicy: (days: number | null) => client.request<null>(accountsBase + '/inactivity', { method: 'PUT', body: days === null ? {useDefault:true} : { days } }),
   }

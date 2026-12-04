@@ -120,7 +120,7 @@ func TestMonitoringRoutesRequirePermission(t *testing.T) {
 	}))
 	h, err := s.Router().Finalize()
 	must(t, err)
-	for _, path := range []string{"/api/settings/overview", "/api/settings/scheduler"} {
+	for _, path := range []string{"/api/settings/overview", "/api/settings/scheduler", "/api/settings/uptime"} {
 		for role, want := range map[string]int{"": 401, "employee": 403, "operator": 200} {
 			req := httptest.NewRequest("GET", path, nil)
 			req.Header.Set("X-Test-Role", role)
@@ -155,4 +155,45 @@ func newApp(t *testing.T, opts server.Options) *server.Server {
 		_ = s.Shutdown(ctx)
 	})
 	return s
+}
+
+func TestUptimeChipTracksRegisteredJob(t *testing.T) {
+	cfg := server.DefaultConfig()
+	cfg.Scheduler.Enabled = true
+	s := newApp(t, server.Options{Config: cfg})
+	must(t, s.Init(t.Context()))
+	worker, err := s.Scheduler()
+	must(t, err)
+	m := monitor{app: s, uptime: &uptimeState{}}
+	must(t, worker.Start())
+	assertStatus := func(want string) {
+		t.Helper()
+		if got := m.uptimeJobStatus(); got != want {
+			t.Fatalf("uptime job status = %s, want %s", got, want)
+		}
+	}
+	assertStatus("disabled")
+	must(t, m.uptime.register(worker))
+	assertStatus("running")
+	must(t, worker.Stop(t.Context()))
+	assertStatus("stopped")
+	must(t, worker.Start())
+	must(t, worker.Remove(m.uptime.jobID))
+	assertStatus("stopped")
+}
+
+func TestDashboardCORSSummary(t *testing.T) {
+	cfg := server.CORSConfig{Origins: []string{"https://example.test"}, Headers: []string{"Content-Type"}, ExposedHeaders: []string{"Link"}, Credentials: true, MaxAge: time.Minute}
+	if off := corsSummary(cfg); off.Enabled || len(off.Origins) > 0 {
+		t.Fatalf("disabled policy: %+v", off)
+	}
+	cfg.Enabled = true
+	on := corsSummary(cfg)
+	if !on.Enabled || strings.Join(on.Methods, ",") != "GET,HEAD" || on.Origins[0] != cfg.Origins[0] || !on.Credentials || on.MaxAgeSeconds != 60 || on.Headers[0] != "Content-Type" || on.ExposedHeaders[0] != "Link" {
+		t.Fatalf("enabled policy: %+v", on)
+	}
+	cfg.Methods = []string{"POST"}
+	if got := strings.Join(corsSummary(cfg).Methods, ","); got != "POST" {
+		t.Fatal(got)
+	}
 }
