@@ -5,7 +5,7 @@ import { attentionBadges, monitoringApplication, monitoringSource } from '../mon
 test('Settings opens on the dashboard and exposes scheduler details', () => {
   const menu = monitoringApplication(key => key ?? '', 'icon')
   assert.equal(menu.id, 'settings')
-  assert.deepEqual(menu.items.map(item => item.id), ['settings.dashboard', 'settings.scheduler'])
+  assert.deepEqual(menu.items.map(item => item.id), ['settings.dashboard', 'settings.scheduler', 'settings.uptime'])
 })
 
 test('both monitoring requests use the host client and forward cancellation', async () => {
@@ -19,7 +19,8 @@ test('both monitoring requests use the host client and forward cancellation', as
   const source = monitoringSource(client as Parameters<typeof monitoringSource>[0])
   await source.overview(signal)
   await source.scheduler(signal)
-  assert.deepEqual(calls, ['/api/settings/overview', '/api/settings/scheduler'])
+  await source.uptime(signal)
+  assert.deepEqual(calls, ['/api/settings/overview', '/api/settings/scheduler', '/api/settings/uptime'])
 })
 
 test('dashboard counts all findings and scheduler counts only current job errors', () => {

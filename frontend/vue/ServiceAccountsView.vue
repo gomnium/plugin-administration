@@ -8,7 +8,9 @@ import type { Usage } from './serviceAccounts.js'
 
 const props = defineProps<{client:Client}>()
 const api = serviceAccountsSource(props.client)
-const source = gridSource(props.client, {id:'service_accounts',base:serviceAccountsBase+'/grid',routes:{}})
+const source = gridSource(props.client, {id:'service_accounts',base:serviceAccountsBase+'/grid',routes:{
+  'service_accounts.delete': { method: 'DELETE', path: row => serviceAccountsBase + '/grid/delete/id/' + encodeURIComponent(row.key!) },
+}})
 const t = useTranslate(), toast = useGomniumNotifications(), formatDate = useGomniumDateFormat()
 const grid = ref<InstanceType<typeof GomniumGrid>>()
 type Panel = 'create' | 'details' | 'edit' | 'rotate' | 'issued'
@@ -27,6 +29,7 @@ const valid = computed(() => {
 const lifetime = new AbortController()
 let request: AbortController | undefined
 const handlers = {
+  create: () => { void open('create') },
   details: ({row}:ActionContext) => {if (row?.key) void open('details',row.key)},
   edit: ({row}:ActionContext) => {if (row?.key) void open('edit',row.key)},
 }
@@ -87,7 +90,6 @@ async function copy() {
 <template>
   <GomniumGrid ref="grid" :source="source" :handlers="handlers">
     <template #heading><h1>{{ t('keys.title') }}</h1></template>
-    <template #primary-actions><VBtn v-if="manage" variant="flat" color="primary" @click="open('create')">{{ t('keys.create') }}</VBtn></template>
     <template #cell-expires="{value}">{{ value ? formatDate(String(value),'datetime') : t('keys.never_expires') }}</template>
     <template #cell-status="{value}">{{ t('keys.'+value) }}</template>
   </GomniumGrid>

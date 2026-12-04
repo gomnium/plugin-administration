@@ -1,6 +1,8 @@
 package administration
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"github.com/gomnium/gomnium/auth/middleware/authentication"
 	"github.com/gomnium/gomnium/controller"
@@ -13,9 +15,11 @@ import (
 )
 
 type Translations struct {
-	Editor    locale.Editor
-	Source    func() (locale.State, error)
-	Directory string
+	ProviderDB *sql.DB
+	Provider   locale.MachineProvider
+	Editor     locale.Editor
+	Source     func() (locale.State, error)
+	Directory  string
 }
 
 func translationError(err error) error {
@@ -40,17 +44,36 @@ func (m management) translationView(c *controller.Context) error {
 			options = append(options, map[string]string{"tag": tag, "name": display.English.Languages().Name(base)})
 		}
 	}
-	return c.JSON(200, struct {
-		locale.EditorView
-		Options []map[string]string `json:"options"`
-	}{v, options})
-}
-func (m management) translationSync(c *controller.Context) error {
-	state, err := m.translations.Source()
+	cfg, stored, err := m.translations.providerSettings(c.Request.Context())
 	if err != nil {
 		return translationError(err)
 	}
-	for _, d := range m.server.LocaleDescriptors() {
+	enabled := m.translations.Provider != nil
+	if stored {
+		enabled = cfg.Provider != ""
+	}
+	return c.JSON(200, struct {
+		locale.EditorView
+		MachineEnabled bool                `json:"machineEnabled"`
+		Settings       providerPublic      `json:"providerSettings"`
+		Providers      []string            `json:"providers"`
+		Options        []map[string]string `json:"options"`
+	}{v, enabled, cfg.providerPublic, locale.Providers(), options})
+}
+func (m management) translationSync(c *controller.Context) error {
+	if err := m.translations.Initialize(c.Request.Context(), m.server.LocaleDescriptors()); err != nil {
+		return translationError(err)
+	}
+	return c.NoContent(204)
+}
+
+// Initialize imports installed public messages and publishes the committed catalog.
+func (t Translations) Initialize(ctx context.Context, descriptors []locale.Descriptor) error {
+	state, err := t.Source()
+	if err != nil {
+		return err
+	}
+	for _, d := range descriptors {
 		if !d.Public || d.Source.Other == "" {
 			continue
 		}
@@ -68,34 +91,39 @@ func (m management) translationSync(c *controller.Context) error {
 			}
 		}
 	}
-	if err = m.translations.Editor.Sync(c.Request.Context(), state); err != nil {
-		return translationError(err)
+	if err = t.Editor.Sync(ctx, state); err != nil {
+		return err
 	}
-	return m.translationPublish(c)
+	return t.publish(ctx)
 }
-func (m management) translationPublish(c *controller.Context) error {
-	state, err := m.translations.Editor.Store.Load(c.Request.Context())
+func (t Translations) publish(ctx context.Context) error {
+	state, err := t.Editor.Store.Load(ctx)
 	if err != nil {
-		return translationError(err)
+		return err
 	}
 	// Keep runtime revisions above bundled publications when a client switches catalogs.
 	state.Version += 1 << 40
 	snap, err := locale.NewSnapshot(state)
 	if err != nil {
-		return translationError(err)
+		return err
 	}
-	if err = os.MkdirAll(m.translations.Directory, 0755); err != nil {
-		return translationError(err)
+	if err = os.MkdirAll(t.Directory, 0755); err != nil {
+		return err
 	}
-	root, err := os.OpenRoot(m.translations.Directory)
+	root, err := os.OpenRoot(t.Directory)
 	if err != nil {
-		return translationError(err)
+		return err
 	}
 	defer root.Close()
 	pub, err := filesystem.New(root)
 	if err == nil {
-		_, err = pub.Publish(c.Request.Context(), snap)
+		_, err = pub.Publish(ctx, snap)
 	}
+	return err
+}
+
+func (m management) translationPublish(c *controller.Context) error {
+	err := m.translations.publish(c.Request.Context())
 	if err != nil {
 		return translationError(err)
 	}
@@ -128,4 +156,49 @@ func (m management) translationAdd(c *controller.Context) error {
 		return translationError(err)
 	}
 	return m.translationPublish(c)
+}
+
+func (m management) translationSuggest(c *controller.Context) error {
+	var in struct {
+		Key, Language string
+		Version       uint64 `json:"version,string"`
+	}
+	if err := c.DecodeJSON(&in); err != nil {
+		return err
+	}
+	provider, err := m.translations.activeProvider(c.Request.Context())
+	if err != nil {
+		return translationError(err)
+	}
+	forms, err := m.translations.Editor.Suggest(c.Request.Context(), provider, in.Language, in.Key, in.Version)
+	if errors.Is(err, locale.ErrDenied) {
+		return &controller.HTTPError{Status: http.StatusForbidden, Code: "translation_denied"}
+	}
+	if err != nil {
+		return translationError(err)
+	}
+	return c.JSON(200, forms)
+}
+
+func (m management) translationFill(c *controller.Context) error {
+	var in struct{ Language, After string }
+	if err := c.DecodeJSON(&in); err != nil {
+		return err
+	}
+	actor, ok := authentication.From(c.Request)
+	if !ok {
+		return &controller.HTTPError{Status: 401, Code: "unauthenticated"}
+	}
+	provider, err := m.translations.activeProvider(c.Request.Context())
+	if err != nil {
+		return translationError(err)
+	}
+	result, err := m.translations.Editor.FillMissing(c.Request.Context(), provider, actor.User().ID, in.Language, in.After)
+	if err != nil {
+		return translationError(err)
+	}
+	if err = m.translations.publish(c.Request.Context()); err != nil {
+		return translationError(err)
+	}
+	return c.JSON(200, result)
 }

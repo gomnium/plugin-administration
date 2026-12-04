@@ -77,6 +77,12 @@ func (s monitor) attention(ctx context.Context) []notice {
 			items = append(items, notice{Finding: *finding, ID: "app/" + check.ID})
 		}
 	}
+	checks, _ := s.uptime.snapshot(ctx)
+	for _, check := range checks {
+		if check.Status == "down" || check.Status == "backlog" {
+			items = append(items, notice{ID: "uptime/" + check.Name, Finding: Finding{TitleKey: "monitor.uptime_" + check.Status, Detail: check.Name, Since: check.Since, Critical: check.Status == "down"}})
+		}
+	}
 	slices.SortFunc(items, func(a, b notice) int {
 		if a.Critical != b.Critical {
 			if a.Critical {

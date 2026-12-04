@@ -24,11 +24,12 @@ func mountServiceAccounts(s *server.Server, group *router.Group, store *keys.Sto
 		id, method, path, label string
 		fn                      controller.Func
 	}{
-		{"schema", "GET", "/grid/schema", "Service account grid schema", func(c *controller.Context) error { return api.grid.SchemaAction(c) }},
+		{"schema", "GET", "/grid/schema", "Service account grid schema", func(c *controller.Context) error { return api.grid.ViewSchemaAction(c, grid.Table) }},
 		{"query", "POST", "/grid/query", "Query service accounts", func(c *controller.Context) error { return api.grid.QueryAction(c) }},
 		{"capabilities", "GET", "/capabilities", "Available actions", api.capabilities}, {"roles", "GET", "/roles", "Assignable roles", api.roles},
 		{"create", "POST", "", "Create service account", api.create}, {"details", "GET", "/{id}", "Endpoint usage", api.report},
 		{"edit", "PATCH", "/{id}/limits", "Edit limits", api.limits}, {"rotate", "POST", "/{id}/rotate", "Rotate key", api.rotate},
+		{"delete", "DELETE", "/{id}", "Delete service account", api.remove},
 		{"revoke", "POST", "/{id}/revoke", "Revoke key", api.revoke},
 	}
 	meta := controller.Metadata{ID: id, Title: "Service accounts", SourceLanguage: "en"}
@@ -54,7 +55,29 @@ func mountServiceAccounts(s *server.Server, group *router.Group, store *keys.Sto
 		if err != nil {
 			return nil, err
 		}
-		if err = a.Handle(group, r.method, "/service-accounts"+r.path, router.RouteOptions{Name: id + "." + r.id}); err != nil {
+		required := store.ManagementPermissions()
+		switch r.id {
+		case "schema", "query", "details":
+			required = []string{apikey.ReadPermission}
+		case "capabilities":
+			required = nil
+		}
+		options := router.RouteOptions{Permissions: required, Name: id + "." + r.id}
+		switch r.id {
+		case "schema", "query", "create", "details", "edit", "delete":
+			options.Grid = id
+			options.Wildcard = "/service-accounts/grid/{grid...}"
+			options.Operation = r.id
+		}
+		switch r.id {
+		case "rotate":
+			options.PreviousPattern = "/service-accounts" + r.path
+			r.path = "/rotate/{id}"
+		case "revoke":
+			options.PreviousPattern = "/service-accounts" + r.path
+			r.path = "/revoke/{id}"
+		}
+		if err = a.Handle(group, r.method, "/service-accounts"+r.path, options); err != nil {
 			return nil, err
 		}
 		actions[r.id] = a
@@ -64,7 +87,7 @@ func mountServiceAccounts(s *server.Server, group *router.Group, store *keys.Sto
 			return err
 		}
 		var err error
-		api.grid, err = store.Grid(size, actions["details"], actions["edit"])
+		api.grid, err = store.Grid(size, actions["details"], actions["edit"], actions["create"], actions["delete"])
 		if err == nil {
 			s.RegisterGrid(api.grid)
 		}
@@ -142,6 +165,16 @@ func (a keyAPI) rotate(c *controller.Context) error {
 		return accountError(err)
 	}
 	return c.JSON(http.StatusOK, v)
+}
+func (a keyAPI) remove(c *controller.Context) error {
+	p, id, err := target(c)
+	if err != nil {
+		return err
+	}
+	if err := a.keys.Delete(c.Request.Context(), p, id); err != nil {
+		return accountError(err)
+	}
+	return c.NoContent(http.StatusNoContent)
 }
 func (a keyAPI) revoke(c *controller.Context) error {
 	p, id, err := target(c)

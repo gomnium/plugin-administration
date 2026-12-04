@@ -8,13 +8,16 @@ import (
 	"time"
 
 	"github.com/gomnium/gomnium/router"
+	"github.com/gomnium/gomnium/scheduler"
 	"github.com/gomnium/gomnium/server"
 )
 
 type monitor struct {
 	app               *server.Server
+	cors              server.CORSConfig
 	databases, caches []string
 	checks            []AttentionCheck
+	uptime            *uptimeState
 }
 
 // mount installs read-only, authenticated operational views. The caller
@@ -30,8 +33,30 @@ func (s monitor) mount(prefix string, authorize router.Middleware) error {
 	if err != nil {
 		return err
 	}
-	options := router.RouteOptions{Middleware: []router.Middleware{authorize}}
+	options := router.RouteOptions{Permissions: []string{ReadPermission}, Middleware: []router.Middleware{authorize}}
 	if err = group.GET("/overview", monitoringHandler(s.monitorOverview), options); err != nil {
+		return err
+	}
+	if err = group.POST("/uptime/{id}/acknowledge", http.HandlerFunc(s.uptime.acknowledge), options); err != nil {
+		return err
+	}
+	if err = group.GET("/uptime", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.uptime.touch()
+		if s.uptime != nil && s.uptime.db != nil {
+			if err := s.uptime.refreshDefinitions(r.Context()); err != nil {
+				http.Error(w, "uptime unavailable", http.StatusServiceUnavailable)
+				return
+			}
+		}
+		if r.URL.Query().Get("include") == "job" {
+			monitoringHandler(func(ctx context.Context) (uptimeSummary, error) {
+				rows, err := s.uptime.dashboardRows(ctx, r)
+				return uptimeSummary{Checks: rows, JobStatus: s.uptimeJobStatus()}, err
+			}).ServeHTTP(w, r)
+			return
+		}
+		monitoringHandler(func(ctx context.Context) ([]uptimeResult, error) { return s.uptime.dashboardRows(ctx, r) }).ServeHTTP(w, r)
+	}), options); err != nil {
 		return err
 	}
 	return group.GET("/scheduler", monitoringHandler(s.monitorJobs), options)
@@ -49,6 +74,39 @@ func monitoringHandler[T any](read func(context.Context) (T, error)) http.Handle
 		}
 		_ = json.NewEncoder(w).Encode(data)
 	})
+}
+
+type uptimeSummary struct {
+	Checks    []uptimeResult `json:"checks"`
+	JobStatus string         `json:"jobStatus"`
+}
+
+func (s monitor) uptimeJobStatus() string {
+	worker, err := s.app.Scheduler()
+	if err != nil || s.uptime == nil {
+		return "disabled"
+	}
+	status := worker.Status()
+	if status != scheduler.Running {
+		return status.String()
+	}
+	s.uptime.mu.Lock()
+	id := s.uptime.jobID
+	s.uptime.mu.Unlock()
+	if id == "" {
+		return "disabled"
+	}
+	job, err := worker.Job(id)
+	if errors.Is(err, scheduler.ErrNotFound) {
+		return "stopped"
+	}
+	if err != nil {
+		return "unavailable"
+	}
+	if job.LastOutcome == scheduler.OutcomeFailed {
+		return "failed"
+	}
+	return "running"
 }
 
 type poolView struct {
@@ -72,7 +130,29 @@ type schedulerView struct {
 	Active  int       `json:"active"`
 	NextRun time.Time `json:"nextRun,omitzero"`
 }
+type corsView struct {
+	Enabled        bool     `json:"enabled"`
+	Origins        []string `json:"origins,omitempty"`
+	Methods        []string `json:"methods,omitempty"`
+	Headers        []string `json:"headers,omitempty"`
+	ExposedHeaders []string `json:"exposedHeaders,omitempty"`
+	Credentials    bool     `json:"credentials"`
+	MaxAgeSeconds  int64    `json:"maxAgeSeconds"`
+}
+
+func corsSummary(c server.CORSConfig) corsView {
+	if !c.Enabled {
+		return corsView{}
+	}
+	methods := c.Methods
+	if len(methods) == 0 {
+		methods = []string{"GET", "HEAD"}
+	}
+	return corsView{Enabled: true, Origins: c.Origins, Methods: methods, Headers: c.Headers, ExposedHeaders: c.ExposedHeaders, Credentials: c.Credentials, MaxAgeSeconds: int64(c.MaxAge / time.Second)}
+}
+
 type overview struct {
+	CORS      corsView      `json:"cors"`
 	Attention []notice      `json:"attention"`
 	Databases []poolView    `json:"databases"`
 	Caches    []cacheView   `json:"caches"`
@@ -80,7 +160,7 @@ type overview struct {
 }
 
 func (s monitor) monitorOverview(ctx context.Context) (overview, error) {
-	v := overview{Databases: []poolView{}, Caches: []cacheView{}, Scheduler: schedulerView{Status: "disabled"}}
+	v := overview{CORS: corsSummary(s.cors), Databases: []poolView{}, Caches: []cacheView{}, Scheduler: schedulerView{Status: "disabled"}}
 	for _, name := range s.databases {
 		db, err := s.app.Database(name)
 		if err != nil {

@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, ref } from 'vue'
-import { VAlert, VBtn, VMenu, VList, VListItem, VCheckbox, VChip, VProgressLinear, VTable, VTextField } from 'vuetify/components'
-import { GomniumConfirmDialog, GomniumDialog, GomniumGrid, gridSource, useGomniumNotifications, useGomniumDateFormat, useTranslate } from '@gomnium/vue'
+import { VAlert, VBtn, VIcon, VMenu, VList, VListItem, VCheckbox, VChip, VProgressLinear, VTable, VTextField } from 'vuetify/components'
+import { GomniumWidgetLayout, GomniumConfirmDialog, GomniumDialog, GomniumGrid, gridSource, useGomniumNotifications, useGomniumDateFormat, useTranslate } from '@gomnium/vue'
 import type { ActionContext, Client, Session } from '@gomnium/vue'
 import { accountsBase, accountsSource } from './accounts.js'
 import type { AccountDetail, AccountSummary, InactivityPolicy } from './accounts.js'
 
 const props = defineProps<{ client: Client; session: Session }>()
 const t = useTranslate(), toast = useGomniumNotifications(), formatDate = useGomniumDateFormat()
+const editingWidgets = ref(false)
+const widgets = computed(() => (['all','enabled','disabled'] as const).map(id => ({ id, label: t('admin.' + id) })))
 const api = accountsSource(props.client)
 const source = gridSource(props.client, { id: 'accounts', base: accountsBase + '/grid', routes: {} })
 const grid = ref<InstanceType<typeof GomniumGrid>>()
@@ -59,6 +61,7 @@ async function open(mode: Panel, id?: string) {
   }
 }
 const handlers = {
+  create: () => { void open('create') },
   details: ({row}: ActionContext) => { if (row?.key) void open('details', row.key) },
   edit: ({row}: ActionContext) => { if (row?.key) void open('profile', row.key) },
 }
@@ -101,15 +104,19 @@ async function save(action?: Action) {
       <template #heading>
         <h1>{{ t('admin.users') }}</h1>
       </template>
-      <template v-if="permitted('inactivity')" #heading-actions>
+      <template #heading-actions>
         <VMenu location="bottom end"><template #activator="{props}">
-          <VBtn v-bind="props" icon="svg:M12,16A2,2 0 0,1 14,18A2,2 0 0,1 12,20A2,2 0 0,1 10,18A2,2 0 0,1 12,16M12,10A2,2 0 0,1 14,12A2,2 0 0,1 12,14A2,2 0 0,1 10,12A2,2 0 0,1 12,10M12,4A2,2 0 0,1 14,6A2,2 0 0,1 12,8A2,2 0 0,1 10,6A2,2 0 0,1 12,4Z" variant="text" size="small" :aria-label="t('admin.page_settings')" />
-        </template><VList density="compact"><VListItem :title="t('admin.inactivity')" @click="open('inactivity')" /></VList></VMenu>
+          <VBtn v-bind="props" icon variant="text" :size="48" :aria-label="t('admin.page_settings')" :title="t('admin.page_settings')">
+            <VIcon :size="30" icon="svg:M12,16A2,2 0 0,1 14,18A2,2 0 0,1 12,20A2,2 0 0,1 10,18A2,2 0 0,1 12,16M12,10A2,2 0 0,1 14,12A2,2 0 0,1 12,14A2,2 0 0,1 10,12A2,2 0 0,1 12,10M12,4A2,2 0 0,1 14,6A2,2 0 0,1 12,8A2,2 0 0,1 10,6A2,2 0 0,1 12,4Z" />
+          </VBtn>
+        </template><VList density="compact"><VListItem :title="t('ui.widgets','Widgets')" @click="editingWidgets = true" />
+          <VListItem v-if="permitted('inactivity')" :title="t('admin.inactivity')" @click="open('inactivity')" /></VList></VMenu>
       </template>
-      <template v-if="permitted('create')" #primary-actions><VBtn color="primary" variant="flat" @click="open('create')">{{ t('admin.create') }}</VBtn></template>
       <template #summary>
         <div v-if="summary" class="totals">
-          <div v-for="key in (['all','enabled','disabled'] as const)" :key="key"><span>{{ t('admin.' + key) }}</span><strong>{{ summary.totals[key] }}</strong></div>
+          <GomniumWidgetLayout v-model:editing="editingWidgets" :widgets="widgets" :user-id="session.user.id" view-id="administration.accounts">
+            <template #default="{ widget }"><div class="total-card"><span>{{ widget.label }}</span><strong>{{ summary.totals[widget.id] }}</strong></div></template>
+          </GomniumWidgetLayout>
         </div>
         <p v-if="effectivePolicy" class="mt-2 text-body-2">{{ t('admin.inactivity') }} ({{ effectivePolicy.days ? effectivePolicy.days + 'd' : t('admin.off') }})</p>
         <VAlert v-if="summary?.unindexedSessions" type="info" density="compact">{{ t('admin.legacy_sessions') }}</VAlert>
@@ -174,8 +181,8 @@ async function save(action?: Action) {
 </template>
 <style scoped>
 .totals {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.75rem;margin-top:1rem}
-.totals>div {padding:.8rem 1rem;border:1px solid rgba(var(--v-border-color),.18);border-radius:.5rem}
+.total-card {padding:.8rem 1rem;border:1px solid rgba(var(--v-border-color),.18);border-radius:.5rem}
 .totals strong {display:block;color:rgb(var(--v-theme-primary));font-size:1.55rem;font-variant-numeric:tabular-nums}
 .facts {display:grid;grid-template-columns:auto 1fr;gap:.45rem 1rem}.facts dd {overflow-wrap:anywhere}
-@media(max-width:600px){.totals{gap:.35rem}.totals>div{padding:.55rem}}
+@media(max-width:600px){.totals{gap:.35rem}.total-card{padding:.55rem}}
 </style>
