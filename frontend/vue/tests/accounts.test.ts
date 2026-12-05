@@ -26,3 +26,25 @@ test('account requests preserve cancellation and target routing', async () => {
     ['/api/administration/accounts/status/account','PATCH',{disabled:true}],
   ])
 })
+
+test('Navigation follows the frontend route grant independently of drawer actions', () => {
+  const page = {id:'administration.navigation',title:'Navigation',permission:''}
+  const items = (pages:typeof page[], permissions:string[]) => administrationApplication(key => key ?? '', 'icon',
+    {user:{id:'viewer'}, permissions, pages:{administration:pages}}).items.map(item => item.id)
+  assert.deepEqual(items([page], []), [page.id])
+  assert.deepEqual(items([], ['navigation:edit-points','navigation:manage-drawers']), [])
+})
+
+test('server-authorized components work with a different management key and renamed routes', () => {
+  const session = {
+    user: { id: 'reader' }, permissions: ['library:configure'],
+    pages: { administration: [
+      { id: 'roles-copy', component: 'administration.roles', title: 'Policies', permission: 'library:configure' }
+    ] }
+  }
+  const items = administrationApplication(key => key ?? '', '', session).items
+  assert.deepEqual(items.map(i => i.id), ['administration.roles'])
+  session.permissions.push('policy:manage')
+  session.pages.administration = []
+  assert.deepEqual(administrationApplication(key => key ?? '', '', session).items, [])
+})

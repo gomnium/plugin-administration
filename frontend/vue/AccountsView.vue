@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { usePageTitle } from '@gomnium/vue'
 import { computed, onMounted, onScopeDispose, ref } from 'vue'
 import { VAlert, VBtn, VIcon, VMenu, VList, VListItem, VCheckbox, VChip, VProgressLinear, VTable, VTextField } from 'vuetify/components'
 import { GomniumWidgetLayout, GomniumConfirmDialog, GomniumDialog, GomniumGrid, gridSource, useGomniumNotifications, useGomniumDateFormat, useTranslate } from '@gomnium/vue'
@@ -6,6 +7,7 @@ import type { ActionContext, Client, Session } from '@gomnium/vue'
 import { accountsBase, accountsSource } from './accounts.js'
 import type { AccountDetail, AccountSummary, InactivityPolicy } from './accounts.js'
 
+const showPageTitle = usePageTitle()
 const props = defineProps<{ client: Client; session: Session }>()
 const t = useTranslate(), toast = useGomniumNotifications(), formatDate = useGomniumDateFormat()
 const editingWidgets = ref(false)
@@ -101,7 +103,7 @@ async function save(action?: Action) {
 <template>
   <section class="account-admin">
     <GomniumGrid ref="grid" show-refresh :source="source" :handlers="handlers" :pause-refresh="!!panel" @refreshed="loadSummary">
-      <template #heading>
+      <template v-if="showPageTitle" #heading>
         <h1>{{ t('admin.users') }}</h1>
       </template>
       <template #heading-actions>

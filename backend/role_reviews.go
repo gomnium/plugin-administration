@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+
+	nav "github.com/gomnium/gomnium/application/navigation/postgres"
 	"github.com/gomnium/gomnium/auth/middleware/authentication"
 	"github.com/gomnium/gomnium/controller"
 	"github.com/gomnium/gomnium/grid"
@@ -13,6 +15,7 @@ import (
 )
 
 type roleReview struct {
+	Inactive bool              `json:"inactive,omitempty"`
 	Role     string            `json:"role"`
 	Grid     string            `json:"grid"`
 	Revision int64             `json:"revision"`
@@ -41,18 +44,21 @@ func reviewRows(ctx context.Context, db *sql.DB) ([]roleReview, error) {
 }
 
 // Include roles with inherited grid access, even before an administrator opens Roles.
-func applicableReviews(ctx context.Context, db *sql.DB, s *server.Server) ([]roleReview, error) {
+func applicableReviews(ctx context.Context, db *sql.DB, mappings []grid.PermissionMapping) ([]roleReview, error) {
 	existing, err := reviewRows(ctx, db)
 	if err != nil {
 		return nil, err
 	}
 	type pair struct{ role, grid string }
-	seen := map[pair]bool{}
-	for _, r := range existing {
-		seen[pair{r.Role, r.Grid}] = true
+	indices := map[pair]int{}
+	for i, r := range existing {
+		indices[pair{r.Role, r.Grid}] = i
+		// Keep older rules for inherited previews but exclude them from
+		// outstanding review counts if access to the grid was revoked.
+		existing[i].Inactive = true
 	}
 	grids := map[string][]string{}
-	for _, m := range s.GridPermissionMappings() {
+	for _, m := range mappings {
 		if m.Field == "" && m.Action == "" && m.Operation == grid.Read {
 			grids[m.Permission] = append(grids[m.Permission], m.Grid)
 		}
@@ -73,16 +79,18 @@ func applicableReviews(ctx context.Context, db *sql.DB, s *server.Server) ([]rol
 		}
 		for _, id := range grids[key] {
 			k := pair{role, id}
-			if !seen[k] {
+			if i, ok := indices[k]; ok {
+				existing[i].Inactive = false
+			} else {
+				indices[k] = len(existing)
 				existing = append(existing, roleReview{Role: role, Grid: id})
-				seen[k] = true
 			}
 		}
 	}
 	return existing, rows.Err()
 }
 func (m management) reviews(c *controller.Context) error {
-	rows, err := applicableReviews(c.Request.Context(), m.nav.DB, m.server)
+	rows, err := applicableReviews(c.Request.Context(), m.nav.DB, m.server.GridPermissionMappings())
 	if err != nil {
 		return accountError(err)
 	}
@@ -139,19 +147,32 @@ func pendingFields(fields []grid.ReviewField, r fieldreview.Rules) int {
 // FieldReviewAttention summarizes outstanding reviews across applicable roles.
 func FieldReviewAttention(s *server.Server, db *sql.DB) AttentionCheck {
 	return AttentionCheck{ID: "role-field-reviews", Evaluate: func(ctx context.Context) (*Finding, error) {
-		rows, err := applicableReviews(ctx, db, s)
+		rows, err := applicableReviews(ctx, db, s.GridPermissionMappings())
 		if err != nil {
 			return nil, err
 		}
 		schema := s.GridReviewFields()
 		pending := 0
 		for _, row := range rows {
+			if row.Inactive {
+				continue
+			}
 			pending += pendingFields(schema[row.Grid], row.Rules)
 		}
 		if pending == 0 {
 			return nil, nil
 		}
-		return &Finding{TitleKey: "monitor.role_reviews", Detail: fmt.Sprintf("%d", pending), Path: "/administration/administration/roles"}, nil
+		finding := &Finding{TitleKey: "monitor.role_reviews", Detail: fmt.Sprint(pending)}
+		// A renamed or unavailable frontend route must not hide the count.
+		if pages, err := (nav.Store{DB: db}).Pages(ctx, s.ApplicationPages()); err == nil {
+			for _, page := range pages["administration"] {
+				if page.ID == "administration.roles" {
+					finding.Path = page.Path
+					break
+				}
+			}
+		}
+		return finding, nil
 	}}
 }
 

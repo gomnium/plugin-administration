@@ -1,16 +1,11 @@
 package administration
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"github.com/gomnium/gomnium/router"
-	"github.com/gomnium/gomnium/server"
-	"github.com/pkg/sftp"
-	"golang.org/x/crypto/ssh"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +14,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gomnium/gomnium/router"
+	"github.com/gomnium/gomnium/server"
+	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
 )
 
 func TestUptimeHeartbeatAndRetries(t *testing.T) {
@@ -73,53 +73,6 @@ func TestUptimeHTTPPayload(t *testing.T) {
 		t.Fatal(err)
 	}
 }
-func TestUptimeWriteOnlyPassword(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "new", "uptime.json")
-	s, err := loadUptime(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := uptimeCheck{Name: "files", Kind: "sftp", Target: "files.example:22", User: "reader", Password: "fixture-only", HostKey: "SHA256:fixture", Heartbeat: 60, Timeout: 5}
-	put := func(edit uptimeEdit) int {
-		data, _ := json.Marshal(edit)
-		w := httptest.NewRecorder()
-		s.settings(w, httptest.NewRequest("PUT", "/", bytes.NewReader(data)))
-		if strings.Contains(w.Body.String(), "fixture-only") {
-			t.Fatal("returned password")
-		}
-		return w.Code
-	}
-	edit := uptimeEdit{Revision: s.revision, Check: c}
-	if put(edit) != 200 || put(edit) != 409 {
-		t.Fatal("save or conflict")
-	}
-	st, err := os.Stat(path)
-	if err != nil || st.Mode().Perm() != 0600 {
-		t.Fatal("private config")
-	}
-	loaded, err := loadUptime(path)
-	if err != nil || loaded.entries[0].check.Password != "fixture-only" {
-		t.Fatal("lost credential")
-	}
-	c = loaded.entries[0].check
-	c.Password = ""
-	c.Heartbeat = 90
-	if put(uptimeEdit{Revision: s.revision, Check: c}) != 200 || s.entries[0].check.Password != "fixture-only" {
-		t.Fatal("edit lost password")
-	}
-	c.Target = "other.example:22"
-	if put(uptimeEdit{Revision: s.revision, Check: c}) != 400 {
-		t.Fatal("credential transferred")
-	}
-	if put(uptimeEdit{Revision: s.revision, Check: c, Delete: true}) != 200 {
-		t.Fatal("delete")
-	}
-	rows, _ := s.snapshot(context.Background())
-	if len(rows) != 0 {
-		t.Fatal("delete not effective")
-	}
-}
-
 func TestUptimeSFTPPasswordAndFolderCounts(t *testing.T) {
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	must(t, err)
@@ -187,44 +140,45 @@ func TestUptimeSFTPPasswordAndFolderCounts(t *testing.T) {
 	<-done
 }
 
-func TestUptimeManagementRoutes(t *testing.T) {
+func TestMonitoringOnlyNoImplicitFilesOrEditor(t *testing.T) {
 	cfg := server.DefaultConfig()
-	cfg.Database.Connections = nil
-	cfg.Scheduler.Enabled = true
+	cfg.App.Environment = "development"
 	s := newApp(t, server.Options{Config: cfg})
 	must(t, s.Init(t.Context()))
 	must(t, s.Router().SetGuard(router.GuardFunc(func(r *http.Request, _ router.Route) (router.Identity, error) {
-		if r.Header.Get("Role") == "" {
-			return router.Identity{}, router.ErrUnauthenticated
-		}
 		return router.Identity{Subject: "fixture"}, nil
 	})))
-	guard := func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Header.Get("Role") != "manage" {
-				http.Error(w, "forbidden", 403)
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
+	t.Setenv("GOMNIUM_UPTIME_CONFIG", "does-not-exist")
+	plugin := Plugin(s, cfg, func(h http.Handler) http.Handler { return h })
+	finish, err := plugin.Mount()
+	must(t, err)
+	if finish != nil || plugin.Pages[2].Grid != "" {
+		t.Fatal("monitor-only install advertised a grid or attached a job")
 	}
-	read := func(next http.Handler) http.Handler { return next }
-	cfg.App.Environment = "development"
-	t.Setenv("GOMNIUM_UPTIME_CONFIG", "")
-	t.Setenv("GOMNIUM_MAC_STATE_DIR", filepath.Join(t.TempDir(), "state"))
-	finish, err := monitoringPlugin(s, cfg, read, guard).Mount()
+	h, err := s.Router().Finalize()
 	must(t, err)
-	must(t, finish())
-	handler, err := s.Router().Finalize()
-	must(t, err)
-	for role, want := range map[string]int{"": 401, "reader": 403, "manage": 200} {
-		req := httptest.NewRequest("GET", "/api/settings/uptime/settings", nil)
-		req.Header.Set("Role", role)
-		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, req)
-		if w.Code != want {
-			t.Fatalf("%s: %d want %d", role, w.Code, want)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/api/settings/uptime?include=job", nil))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"readOnly":true`) {
+		t.Fatal(w.Body.String())
+	}
+	for _, r := range s.Router().Routes() {
+		if strings.HasPrefix(r.Pattern, "/api/settings/uptime/") {
+			t.Fatal(r.Pattern)
 		}
+	}
+}
+
+func TestFiveSecondHeartbeat(t *testing.T) {
+	now := time.Now().Truncate(time.Minute)
+	entry := newEntry(uptimeCheck{Heartbeat: 5})
+	state := uptimeState{entries: []*uptimeEntry{entry}, lastView: now}
+	if len(state.due(now)) != 1 {
+		t.Fatal("missing initial probe")
+	}
+	entry.running = false
+	if len(state.due(now.Add(4*time.Second))) != 0 || len(state.due(now.Add(5*time.Second))) != 1 {
+		t.Fatal("wrong interval")
 	}
 }
 

@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import {computed,onMounted,onBeforeUnmount,ref} from 'vue'
+import {computed,ref} from 'vue'
 import {VAlert,VChip,VBtn,VTooltip} from 'vuetify/components'
-import {GomniumGrid,gridSource,useGomniumNotifications,useGomniumDateFormat,useTranslate,type GridSchema,type Client,type ActionContext} from '@gomnium/vue'
+import {GomniumGrid,gridSource,arrayGridSource,usePolling,useGomniumNotifications,useGomniumDateFormat,useTranslate,type GridSchema,type Client,type ActionContext} from '@gomnium/vue'
 import MonitoringMetric from './MonitoringMetric.vue'
 import RunningDot from './RunningDot.vue'
 import UptimeSettings from './UptimeSettings.vue'
@@ -38,26 +38,29 @@ async function acknowledge(row:UptimeResult){
  }catch{toast?.error(t('monitor.ack_failed','Could not acknowledge downtime.'));await poll()}
  finally{saving.value=false}
 }
-let timer:ReturnType<typeof setInterval>, current:AbortController|undefined
-async function poll(){
- if(document.hidden)return
- current?.abort()
- const req=new AbortController();current=req
- try{
-  if(props.compact){
-   const summary=await source.uptimeSummary(req.signal)
-   if(!req.signal.aborted){rows.value=summary.checks;jobStatus.value=summary.jobStatus}
-  }else{
-   const checks=await source.uptime(req.signal)
-   if(!req.signal.aborted)rows.value=checks
-  }
-  if(!req.signal.aborted)failed.value=false
- }catch{if(!req.signal.aborted){failed.value=true;jobStatus.value='unavailable'}}
- finally{if(current===req)current=undefined}
-}
+const readOnly = ref<boolean>()
+const snapshot = arrayGridSource({
+ id:'uptime_snapshot',
+ fields: ['name','kind','status','checked','duration','folders'].map(id=>({
+   id,labelKey:'monitor.'+(id==='kind'?'protocol':id),type:'string'
+ })),
+ quickFilters:{name:'text',kind:'text'},
+ rows:()=> rows.value.map(row=>({key:row.id,values:{name:row.name,kind:row.kind}}))
+})
+const { refresh:poll } = usePolling(async ({signal})=>{
+ try {
+   const summary = await source.uptimeSummary(signal)
+   if(signal.aborted)return
+   rows.value=summary.checks
+   jobStatus.value=summary.jobStatus
+   readOnly.value=summary.readOnly===true
+   failed.value=false
+   if(readOnly.value)await grid.value?.refresh()
+ } catch {
+   if(!signal.aborted){failed.value=true;jobStatus.value='unavailable'}
+ }
+},{interval:10000})
 async function saved(){await Promise.all([grid.value?.refresh(),poll()])}
-onMounted(()=>{void poll();timer=setInterval(()=>{if(!current)void poll()},10000);document.addEventListener('visibilitychange',poll)})
-onBeforeUnmount(()=>{clearInterval(timer);current?.abort();document.removeEventListener('visibilitychange',poll)})
 </script>
 <template>
  <VAlert v-if="failed" type="error" variant="tonal">{{t('monitor.unavailable')}}</VAlert>
@@ -100,7 +103,7 @@ onBeforeUnmount(()=>{clearInterval(timer);current?.abort();document.removeEventL
    <b>{{incident.name}}</b>
    <time :datetime="incident.lastDowntime.started">{{date(incident.lastDowntime.started,'datetime')}}</time>
    <small v-if="incident.lastDowntime.recovered">{{t('monitor.recovered','Recovered')}} · {{date(incident.lastDowntime.recovered,'datetime')}}</small>
-   <VBtn size="small" variant="text" :loading="saving" @click="acknowledge(incident)">{{t('monitor.acknowledge','Acknowledge')}}</VBtn>
+   <VBtn v-if="!readOnly" size="small" variant="text" :loading="saving" @click="acknowledge(incident)">{{t('monitor.acknowledge','Acknowledge')}}</VBtn>
   </aside>
   <time v-if="latest" class="checked" :datetime="latest">{{t('monitor.checked','Last checked')}} · {{date(latest,'datetime')}}</time>
   <div class="gm-page-dots" role="group" :aria-label="t('monitor.uptime')">
@@ -111,15 +114,15 @@ onBeforeUnmount(()=>{clearInterval(timer);current?.abort();document.removeEventL
   </div>
   </template>
  </MonitoringMetric>
- <template v-if="!compact">
-  <GomniumGrid ref="grid" :source="table" :handlers="handlers" :delete-message="row=>String(row.values.name)" @deleted="poll">
+ <template v-if="!compact && readOnly !== undefined">
+  <GomniumGrid ref="grid" :source="readOnly ? snapshot : table" :handlers="handlers" :delete-message="row=>String(row.values.name)" @deleted="poll">
    <template #cell-status="{row}"><VChip v-if="byID.get(row.key!)" size="small" variant="tonal" :color="colors[byID.get(row.key!)!.status]">{{t('monitor.uptime_'+byID.get(row.key!)!.status,byID.get(row.key!)!.status)}}</VChip><span v-else>—</span></template>
    <template #cell-checked="{row}">{{date(byID.get(row.key!)?.checkedAt,'datetime')}}</template>
    <template #cell-duration="{row}">{{byID.get(row.key!)?.checkedAt ? byID.get(row.key!)!.durationMs+' ms':'—'}}</template>
    <template #cell-folders="{row}"><div v-for="f in byID.get(row.key!)?.folders" :key="f.path">{{f.path}} · {{f.files}}<span v-if="f.maxFiles!=null"> / {{f.maxFiles}}</span><span v-if="f.files"> · {{t('monitor.oldest','Oldest')}} {{f.oldestMinutes}} min</span></div></template>
    <template #empty>{{t('monitor.no_checks','No uptime checks configured.')}}</template>
   </GomniumGrid>
-  <UptimeSettings ref="editor" :client="client" @saved="saved"/>
+  <UptimeSettings v-if="!readOnly" ref="editor" :client="client" @saved="saved"/>
  </template>
 </template>
 <style scoped>

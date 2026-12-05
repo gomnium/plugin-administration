@@ -13,6 +13,7 @@ import (
 )
 
 type uptimeAccess struct {
+	secrets    *Secrets
 	authorizer *rbac.Authorizer
 	permission string
 }
@@ -24,48 +25,33 @@ func mountUptimeGrid(s *server.Server, state *uptimeState, cfg server.Config, ac
 		return nil, err
 	}
 	var table *grid.Grid
-	routes := []struct {
-		id, method, path, label string
-		fn                      controller.Func
-		guard                   router.Middleware
-	}{
-		{"schema", "GET", "/grid/schema", "Uptime schema", func(c *controller.Context) error { return table.ViewSchemaAction(c, grid.Table) }, read},
-		{"query", "POST", "/grid/query", "Query checks", func(c *controller.Context) error { return table.QueryAction(c) }, read},
-		{"create", "POST", "", "Add check", state.mutate, manage}, {"details", "GET", "/{id}", "Check settings", state.detail, manage}, {"edit", "PATCH", "/{id}", "Edit check", state.mutate, manage}, {"delete", "DELETE", "/{id}", "Delete check", state.mutate, manage},
-	}
-	meta := controller.Metadata{ID: id, Title: "Uptime", SourceLanguage: "en"}
-	for _, r := range routes {
-		meta.Actions = append(meta.Actions, controller.ActionMetadata{ID: r.id, Label: r.label, RouteNames: []string{id + "." + r.id}})
-	}
-	d, err := controller.NewDescriptor(meta)
-	if err != nil {
-		return nil, err
-	}
-	bindings, err := controller.NewBindings(s.Router(), d)
-	if err != nil {
-		return nil, err
-	}
-	bound := map[string]*controller.BoundAction{}
-	for _, r := range routes {
-		a, err := bindings.Bind(id, r.id, r.fn, func(o *controller.Options) error { o.MaxBodyBytes = 65536; o.RejectUnknownFields = true; return nil })
-		if err != nil {
-			return nil, err
-		}
+	route := func(action, method, path, label string, fn controller.Func, guard router.Middleware) controller.Endpoint {
 		key := access.permission
-		if r.id == "schema" || r.id == "query" {
+		if action == "schema" || action == "query" {
 			key = ReadPermission
 		}
-		operation := r.id
-		switch operation {
+		operation := action
+		switch action {
 		case "schema":
 			operation = "table"
 		case "details":
 			operation = "edit"
 		}
-		if err = a.Handle(group, r.method, r.path, router.RouteOptions{Wildcard: "/grid/{grid...}", Operation: operation, Grid: id, Permissions: []string{key}, Name: id + "." + r.id, Middleware: []router.Middleware{r.guard}}); err != nil {
-			return nil, err
-		}
-		bound[r.id] = a
+		opts := router.RouteOptions{Grid: id, Wildcard: "/grid/{grid...}", Operation: operation, Permissions: []string{key}, Middleware: []router.Middleware{guard}}
+		return controller.Endpoint{ID: action, Label: label, Method: method, Path: path, Handler: fn, Route: opts}
+	}
+
+	routes := controller.Endpoints{
+		route("schema", "GET", "/grid/schema", "Uptime schema", func(c *controller.Context) error { return table.ViewSchemaAction(c, grid.Table) }, read),
+		route("query", "POST", "/grid/query", "Query checks", func(c *controller.Context) error { return table.QueryAction(c) }, read),
+		route("create", "POST", "", "Add check", state.mutate, manage),
+		route("details", "GET", "/{id}", "Check settings", state.detail, manage),
+		route("edit", "PATCH", "/{id}", "Edit check", state.mutate, manage),
+		route("delete", "DELETE", "/{id}", "Delete check", state.mutate, manage),
+	}
+	bindings, bound, err := routes.Mount(s.Router(), group, controller.Metadata{ID: id, Title: "Uptime", SourceLanguage: "en"}, controller.StrictJSON(65536))
+	if err != nil {
+		return nil, err
 	}
 	return func() error {
 		if _, err := bindings.Finalize(); err != nil {
@@ -114,11 +100,7 @@ func mountUptimeGrid(s *server.Server, state *uptimeState, cfg server.Config, ac
 		}
 		s.RegisterGrid(table)
 		if cfg.Scheduler.Enabled {
-			worker, err := s.Scheduler()
-			if err != nil {
-				return err
-			}
-			return state.register(worker)
+			return state.register(s)
 		}
 		return nil
 	}, nil

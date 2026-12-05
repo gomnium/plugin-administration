@@ -30,7 +30,16 @@ jobs:
         with:
           node-version: '22'
       - run: npm test
-      - run: npm pack --dry-run
+      - uses: actions/checkout@v6
+        with:
+          repository: gomnium/vue
+          path: consumer-vue
+          persist-credentials: false
+      - name: Build a fresh host from the public package archives
+        run: |
+          git -C ../../consumer-vue rev-parse HEAD
+          npm ci --prefix ../../consumer-vue
+          bash ../consumer/verify.sh ../../consumer-vue
 
   publish:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')

@@ -11,10 +11,10 @@ import (
 	"golang.org/x/text/language"
 	"golang.org/x/text/language/display"
 	"net/http"
-	"os"
 )
 
 type Translations struct {
+	Secrets    *Secrets
 	ProviderDB *sql.DB
 	Provider   locale.MachineProvider
 	Editor     locale.Editor
@@ -67,63 +67,17 @@ func (m management) translationSync(c *controller.Context) error {
 	return c.NoContent(204)
 }
 
-// Initialize imports installed public messages and publishes the committed catalog.
-func (t Translations) Initialize(ctx context.Context, descriptors []locale.Descriptor) error {
-	state, err := t.Source()
-	if err != nil {
-		return err
-	}
-	for _, d := range descriptors {
-		if !d.Public || d.Source.Other == "" {
-			continue
-		}
-		if old, ok := state.Messages[d.Key]; ok {
-			d.Source = old.Source
-		}
-		msg := locale.Message{Descriptor: d, Revision: d.Revision()}
-		state.Messages[d.Key] = msg
-		for tag := range state.Languages {
-			pair := locale.Pair{Key: d.Key, Language: tag}
-			if tr, ok := state.Translations[pair]; ok {
-				tr.Revision = msg.Revision
-				tr.PublishedRevision = msg.Revision
-				state.Translations[pair] = tr
-			}
-		}
-	}
-	if err = t.Editor.Sync(ctx, state); err != nil {
-		return err
-	}
-	return t.publish(ctx)
+// Catalog exposes the host's publication service without provider credentials.
+func (t Translations) Catalog() filesystem.Catalog {
+	return filesystem.Catalog{Editor: t.Editor, Source: t.Source, Directory: t.Directory}
 }
-func (t Translations) publish(ctx context.Context) error {
-	state, err := t.Editor.Store.Load(ctx)
-	if err != nil {
-		return err
-	}
-	// Keep runtime revisions above bundled publications when a client switches catalogs.
-	state.Version += 1 << 40
-	snap, err := locale.NewSnapshot(state)
-	if err != nil {
-		return err
-	}
-	if err = os.MkdirAll(t.Directory, 0755); err != nil {
-		return err
-	}
-	root, err := os.OpenRoot(t.Directory)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	pub, err := filesystem.New(root)
-	if err == nil {
-		_, err = pub.Publish(ctx, snap)
-	}
-	return err
+
+func (t Translations) Initialize(ctx context.Context, descriptors []locale.Descriptor) error {
+	return t.Catalog().Initialize(ctx, descriptors)
 }
 
 func (m management) translationPublish(c *controller.Context) error {
-	err := m.translations.publish(c.Request.Context())
+	err := m.translations.Catalog().Publish(c.Request.Context())
 	if err != nil {
 		return translationError(err)
 	}
@@ -197,7 +151,7 @@ func (m management) translationFill(c *controller.Context) error {
 	if err != nil {
 		return translationError(err)
 	}
-	if err = m.translations.publish(c.Request.Context()); err != nil {
+	if err = m.translations.Catalog().Publish(c.Request.Context()); err != nil {
 		return translationError(err)
 	}
 	return c.JSON(200, result)

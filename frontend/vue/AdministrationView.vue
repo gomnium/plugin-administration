@@ -8,7 +8,7 @@ import TranslationsView from './TranslationsView.vue'
 import FrontendRoutes from './FrontendRoutes.vue'
 import NavigationEditor from './NavigationEditor.vue'
 import ManagementView from './ManagementView.vue'
-import { accountsSource } from './accounts.js'
+import { accountsSource, hasManagementPage } from './accounts.js'
 import AccountsView from './AccountsView.vue'
 import ServiceAccountsView from './ServiceAccountsView.vue'
 
@@ -34,13 +34,13 @@ watch(() => [props.client, props.page, props.session, reviewVersion.value], (_,_
 }, {immediate:true})
 </script>
 <template>
-  <TranslationsView v-if="page === 'administration.translations' && session.permissions.includes('policy:manage')" :client="client" />
-  <FrontendRoutes v-if="page === 'administration.routes' && session.permissions.includes('policy:manage')" :client="client" />
-  <NavigationEditor v-if="page === 'administration.navigation' && session.permissions.includes('policy:manage')" :client="client"/>
-  <ManagementView @review-saved="reviewVersion++" :key="page" v-if="page === 'administration.roles' && session.permissions.includes('policy:manage')" :client="client" />
+  <TranslationsView v-if="page === 'administration.translations' && hasManagementPage(session, page)" :client="client" />
+  <FrontendRoutes v-if="page === 'administration.routes' && hasManagementPage(session, page)" :client="client" />
+  <NavigationEditor v-if="page === 'administration.navigation' && hasManagementPage(session, page)" :client="client" :permissions="session.permissions"/>
+  <ManagementView @review-saved="reviewVersion++" :key="page" v-if="page === 'administration.roles' && hasManagementPage(session, page)" :client="client" />
   <AccountsView v-if="page === 'administration.accounts' && session.permissions.includes('accounts:read')" :client="client" :session="session" />
   <ServiceAccountsView v-if="page === 'administration.service-accounts' && session.permissions.includes('api-keys:read')" :client="client" />
-  <GomniumMonitoring :read-policy="readPolicy" :user-id="session.user.id" v-if="page === 'settings.dashboard' || page === 'settings.scheduler'" :page="page" :source="source" @attention="items => setBadges?.(attentionBadges(items))" @scheduler-refreshed="loadBadges" @select="emit('select', $event)">
+  <GomniumMonitoring :inspect-sql="session.permissions.includes('policy:manage')" :read-policy="readPolicy" :user-id="session.user.id" v-if="page === 'settings.dashboard' || page === 'settings.scheduler'" :page="page" :source="source" @attention="items => setBadges?.(attentionBadges(items))" @scheduler-refreshed="loadBadges" @select="emit('select', $event)">
     <template #uptime><UptimePanel v-if="session.permissions.includes('settings:read')" :client="client" compact @open-uptime="emit('select','settings.uptime')" /></template>
   </GomniumMonitoring>
   <UptimePanel v-if="page === 'settings.uptime' && session.permissions.includes('settings:read')" :client="client" />

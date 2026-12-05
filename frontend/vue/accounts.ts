@@ -1,5 +1,14 @@
 import type { Client, NavigationApplication, NavigationEntry, Session, Translate } from '@gomnium/vue'
 
+// Authorized components also cover custom frontend paths and aliases.
+export function hasManagementPage(session: Session, component: string) {
+  if (session.pages) {
+    return !!session.pages.administration?.some(page => (page.component || page.id) === component)
+  }
+  // Older hosts did not include a page catalog in the session.
+  return component !== 'administration.navigation' && session.permissions.includes('policy:manage')
+}
+
 export function administrationApplication(t: Translate, icon: string, session: Session): NavigationApplication {
   const items: NavigationEntry[] = []
   if (session.permissions.includes('accounts:read')) {
@@ -8,8 +17,13 @@ export function administrationApplication(t: Translate, icon: string, session: S
   if (session.permissions.includes('api-keys:read')) {
     items.push({ id: 'administration.service-accounts', title: t('keys.title') })
   }
-  if (session.permissions.includes('policy:manage')) {
-    items.push({id:'administration.roles',title:t('admin.roles','Roles')}, {id:'administration.routes',title:t('admin.frontend_routes','Routes')}, {id:'administration.navigation',title:t('admin.navigation','Navigation')}, {id:'administration.translations',title:t('admin.translations','Translations')})
+  for (const [id, key, label] of [
+    ['administration.roles', 'admin.roles', 'Roles'],
+    ['administration.routes', 'admin.frontend_routes', 'Routes'],
+    ['administration.navigation', 'admin.navigation', 'Navigation'],
+    ['administration.translations', 'admin.translations', 'Translations'],
+  ]) {
+    if (hasManagementPage(session, id)) items.push({ id, title: t(key, label) })
   }
   if (session.permissions.includes('settings:read')) {
     items.push(

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { usePageTitle } from '@gomnium/vue'
 import { computed, onMounted, onScopeDispose, ref } from 'vue'
 import { VAlert, VBtn, VCheckbox, VProgressLinear, VSelect, VTable, VTextField } from 'vuetify/components'
 import { GomniumConfirmDialog, GomniumDialog, GomniumGrid, gridSource, useGomniumDateFormat, useGomniumNotifications, useTranslate } from '@gomnium/vue'
@@ -6,6 +7,7 @@ import type { ActionContext, Client } from '@gomnium/vue'
 import { serviceAccountsBase, serviceAccountsSource } from './serviceAccounts.js'
 import type { Usage } from './serviceAccounts.js'
 
+const showPageTitle = usePageTitle()
 const props = defineProps<{client:Client}>()
 const api = serviceAccountsSource(props.client)
 const source = gridSource(props.client, {id:'service_accounts',base:serviceAccountsBase+'/grid',routes:{
@@ -89,7 +91,7 @@ async function copy() {
 </script>
 <template>
   <GomniumGrid ref="grid" :source="source" :handlers="handlers">
-    <template #heading><h1>{{ t('keys.title') }}</h1></template>
+    <template v-if="showPageTitle" #heading><h1>{{ t('keys.title') }}</h1></template>
     <template #cell-expires="{value}">{{ value ? formatDate(String(value),'datetime') : t('keys.never_expires') }}</template>
     <template #cell-status="{value}">{{ t('keys.'+value) }}</template>
   </GomniumGrid>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { VAlert, VBtn, VCheckboxBtn, VChip, VTooltip, VSelect, VTable } from 'vuetify/components'
-import { GomniumConfirmDialog, useGomniumNotifications, useTranslate, type Client } from '@gomnium/vue'
+import { GomniumConfirmDialog, useGomniumNotifications, useNavigationRequest, useUnsavedChanges, useTranslate, type Client } from '@gomnium/vue'
 
 type Operation = 'view' | 'create' | 'update'
 type Settings = Record<Operation, string>
@@ -9,7 +9,7 @@ type WriteOp = 'create' | 'update'
 type Required = Partial<Record<WriteOp, boolean>>
 type Field = Record<Operation, boolean> & { id: string; label: string; revision: string; modelRequired?: boolean; configurableRequired?: boolean; relationKind?: string; relationTarget?: string }
 type Rules = { defaults: Settings; fields: Record<string, Settings & { revision: string; required?: Required }> }
-type Saved = { role: string; grid: string; revision: number; rules: Rules }
+type Saved = { inactive?: boolean; role: string; grid: string; revision: number; rules: Rules }
 type Catalog = { schemas: Record<string, Field[]>; reviews: Saved[] }
 const props = defineProps<{ client: Client; role: string; allowedGrids:string[]; roles: { ID: string; Name: string; ParentID?: string|null }[] }>()
 const emit = defineEmits<{ saved: [] }>()
@@ -24,7 +24,6 @@ const settings = (v: string): Settings => ({ view: v, create: v, update: v })
 const catalog = ref<Catalog>({ schemas: {}, reviews: [] })
 const grid = ref('')
 const saved = computed(() => catalog.value.reviews.find(r => r.role === props.role && r.grid === grid.value))
-const available = computed(() => Object.keys(catalog.value.schemas).filter(id=>props.allowedGrids.includes(id)).sort())
 const fields = computed(() => catalog.value.schemas[grid.value] ?? [])
 const draft = ref<Rules>({ defaults: settings('deny'), fields: {} })
 const busy = ref(false)
@@ -49,6 +48,18 @@ const dirty = computed(() => {
     return a && b ? differs(a, b) || !!a.required?.create !== !!b.required?.create || !!a.required?.update !== !!b.required?.update : Boolean(a) !== Boolean(b)
   })
 })
+useUnsavedChanges(() => dirty.value, () => busy.value)
+// A grant changed in another tab can remove the selected grid. Keep the
+// current draft reachable until the administrator saves or discards it.
+const available = computed(() => Object.keys(catalog.value.schemas)
+  .filter(id => props.allowedGrids.includes(id) || (id === grid.value && (busy.value || dirty.value))).sort())
+const requestLeave = useNavigationRequest()
+defineExpose({ dirty, busy })
+function chooseGrid(id:string) {
+  if (id === grid.value || busy.value) return
+  if (dirty.value) requestLeave(() => { grid.value = id })
+  else grid.value = id
+}
 const roleByID = computed(() => new Map(props.roles.map(r => [r.ID,r])))
 const gridRules = computed(() => new Map(catalog.value.reviews.filter(r=>r.grid===grid.value && r.revision).map(r=>[r.role,r.rules])))
 function resolveField(roleID:string, field:Field, op:Operation, local?:Rules) {
@@ -97,7 +108,7 @@ function decisionLabel(field:Field,op:Operation) {
 const confirmBulk = ref(false)
 // Reuse the revision-checked save endpoint. Each role keeps its defaults and any current field decisions.
 const transfers = computed(() => catalog.value.reviews.flatMap(row => {
-  if (row.role === props.role || row.grid !== grid.value) return []
+  if (row.inactive || row.role === props.role || row.grid !== grid.value) return []
   const defaults = row.revision ? row.rules.defaults : settings('deny')
   const rules: Rules = { defaults, fields: {} }
   let added = 0
@@ -150,7 +161,7 @@ watch([saved, fields, () => props.role], reset)
 async function load() {
   const data = await props.client.request<Catalog>(base + '/field-reviews')
   catalog.value = data
-  if (!available.value.includes(grid.value)) grid.value = available.value.includes('employees') ? 'employees' : available.value[0] ?? ''
+  if (!available.value.includes(grid.value)) grid.value = available.value[0] ?? ''
   loaded.value = true
 }
 async function fetchCatalog() {
@@ -204,15 +215,15 @@ async function applyToOpenRoles() {
   <section class="my-5">
 
     <VBtn v-if="!loaded" variant="text" @click="fetchCatalog">Reload field reviews</VBtn>
-    <p v-else-if="!available.length">Grant access to a grid in Routes to configure its fields.</p>
+    <p v-else-if="!available.length">Grant access to a grid in Backend routes to configure its fields.</p>
     <template v-else>
-      <VSelect v-model="grid" :items="available" label="Grid" density="compact" :disabled="busy" />
+      <VSelect :model-value="grid" @update:model-value="chooseGrid" :items="available" label="Grid" density="compact" :disabled="busy" />
       <slot name="access" :grid="grid" />
       <div class="d-flex align-center justify-space-between flex-wrap ga-2 my-3">
-        <h2>Field permissions</h2>
+        <h2>Field review</h2>
 
       </div>
-      <p class="mb-3">View, create and edit decisions are saved for review. The API enforces the permissions above and any required-field rules.</p>
+      <p class="mb-3">Allow and Deny are for review and preview only. To change access, edit the API grants above. Required checkboxes affect validation on supported writes.</p>
       <VAlert v-if="pending" type="warning" variant="tonal" class="mb-3">{{ pending }} fields need review in this grid.</VAlert>
       <p v-else class="mb-3">{{ dirty ? 'Review complete. Save your changes.' : 'All fields reviewed for this role and grid.' }}</p>
       <VTable density="compact">

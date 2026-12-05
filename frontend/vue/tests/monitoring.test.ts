@@ -29,3 +29,14 @@ test('dashboard counts all findings and scheduler counts only current job errors
   assert.deepEqual(values['settings.scheduler'],{count:1,color:'error'})
   assert.equal(attentionBadges([])['settings.scheduler'].count,0)
 })
+
+test('uptime exposes the read-only mode without calling any grid endpoint', async () => {
+  const signal = new AbortController().signal
+  const payload = {checks: [], readOnly: true, jobStatus: 'disabled'}
+  const client = { async request(path: string) {
+    assert.equal(path, '/api/settings/uptime?include=job')
+    return payload
+  } }
+  const source = monitoringSource(client as Parameters<typeof monitoringSource>[0])
+  assert.deepEqual(await source.uptimeSummary(signal), payload)
+})

@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import { usePageTitle } from '@gomnium/vue'
 import RouteMethodsCell from './RouteMethodsCell.vue'
 import RoleFieldReviews from "./RoleFieldReviews.vue"
 import {computed,onMounted,ref} from 'vue'
 import {VTabs,VTab,VAutocomplete,VBtn,VChip,VCheckboxBtn,VTable,VDataTable,VSelect,VTextField} from 'vuetify/components'
-import {GomniumEditPage,arrayGridSource,GomniumGrid,type ActionContext,type GridRow,GomniumDialog,useGomniumNotifications,useTranslate,type Client} from '@gomnium/vue'
+import {GomniumEditPage,arrayGridSource,GomniumGrid,type ActionContext,type GridRow,GomniumDialog,useGomniumNotifications,useNavigationRequest,useUnsavedChanges,useTranslate,type Client} from '@gomnium/vue'
+const showPageTitle = usePageTitle()
 const emit = defineEmits<{ reviewSaved: [] }>()
 const props=defineProps<{client:Client}>()
 type Role={ID:string;Key:string;Name:string;ParentID:string|null}
@@ -26,6 +28,15 @@ const rolesByID = computed(() => new Map(catalog.value.roles.map(role => [role.I
 const newParent = ref<string | null>(null)
 const editParent = ref<string | null>(null)
 const reviewVersion = ref(0)
+const fieldReview = ref<InstanceType<typeof RoleFieldReviews>>()
+const requestLeave = useNavigationRequest()
+const parentChanged = computed(() => !!selected.value && (editParent.value ?? null) !== (rolesByID.value.get(selected.value)?.ParentID ?? null))
+useUnsavedChanges(() => parentChanged.value, () => busy.value)
+function changeParent() {
+  if (fieldReview.value?.busy) return
+  if (fieldReview.value?.dirty) requestLeave(() => { void saveParent() })
+  else void saveParent()
+}
 const parentOptions = computed(() => catalog.value.roles.filter(candidate => {
   const seen = new Set([selected.value])
   let node: Role | undefined = candidate
@@ -43,7 +54,7 @@ async function saveParent() {
     emit('reviewSaved')
   })
 }
-function backToRoles() { selected.value='';void run() }
+function backToRoles() { requestLeave(() => { selected.value='';void run() }) }
 const rolesGrid = arrayGridSource({
   id:'administration_roles',
   fields:[{id:'name',label:'Role',type:'string'},{id:'parent',label:'Parent role',type:'string'},{id:'users',label:'Assigned accounts',type:'integer'},
@@ -171,7 +182,15 @@ function effective(key:string) {
   const id=grantsByKey.value.get(key)
   return !!id && ((catalog.value.grants[selected.value] ?? []).includes(id) || inherited.value.has(id))
 }
-const allowedGrids=computed(()=>[...new Set(endpoints.value.filter(r=>r.Grid && effective(r.Key)).map(r=>r.Grid!))])
+const allowedGrids = computed(() => {
+  const grids = new Set(endpoints.value.filter(r => r.Grid && effective(r.Key)).map(r => r.Grid!))
+  // A second role may provide the route grant. Keep every role counted in the
+  // review summary editable even if it only grants resource access.
+  for (const m of catalog.value.mappings) {
+    if (!m.field && !m.action && m.operation === 'read' && effective(m.permission)) grids.add(m.grid)
+  }
+  return [...grids]
+})
 const specialPermissions = computed(() => {
   const mapped = new Set(catalog.value.mappings.map(m=>m.permission))
   for (const route of endpoints.value) {
@@ -215,7 +234,7 @@ function reportCount(grid:string) {
 }
 </script>
 <template>
-  <h1 class="mb-6">{{title}}</h1>
+  <h1 v-if="showPageTitle" class="mb-6">{{title}}</h1>
   <GomniumGrid v-if="!selected" ref="roleGrid" :source="rolesGrid" :handlers="roleActions" :delete-message="row => 'Delete ' + row.values.name + '?'">
     <template #row-actions="{actions,row,run:perform}">
       <VBtn v-for="action in actions" :key="action.id" :icon="action.id==='edit'?'$edit':'$delete'" size="small" variant="text"
@@ -228,7 +247,7 @@ function reportCount(grid:string) {
     <div class="d-flex ga-4 align-center flex-wrap mb-4">
         <h2>{{rolesByID.get(selected)?.Name}}</h2>
         <VSelect v-model="editParent" label="Inherits from" :items="parentOptions" item-title="Name" item-value="ID" clearable density="compact" hide-details :disabled="busy" />
-        <VBtn variant="outlined" :disabled="busy || (editParent ?? null)===(rolesByID.get(selected)?.ParentID ?? null)" @click="saveParent">Save parent</VBtn>
+        <VBtn variant="outlined" :disabled="busy || !parentChanged" @click="changeParent">Save parent</VBtn>
     </div>
     <template v-if="selected">
       <VTabs v-model="tab" color="primary" class="mb-4"><VTab value="backend">Backend routes</VTab><VTab value="frontend">Frontend routes</VTab><VTab value="grids">Grids</VTab><VTab value="other">Other permissions</VTab></VTabs>
@@ -244,7 +263,7 @@ function reportCount(grid:string) {
             @update:model-value="grant(grantsByKey.get(row.key!)!,!!$event)" />
         </template>
       </GomniumGrid>
-      <RoleFieldReviews v-show="tab==='grids'" :allowed-grids="allowedGrids" @saved="emit('reviewSaved')" :key="selected+reviewVersion" :role="selected" :roles="catalog.roles" :client="client">
+      <RoleFieldReviews ref="fieldReview" v-show="tab==='grids'" :allowed-grids="allowedGrids" @saved="emit('reviewSaved')" :key="selected+reviewVersion" :role="selected" :roles="catalog.roles" :client="client">
         <template #access="{grid}">
           <h2 class="mb-2">Grid access and actions</h2>
           <p class="mb-2">Grants take effect immediately. Actions listed together share a permission.</p>
@@ -274,11 +293,11 @@ function reportCount(grid:string) {
       </section>
     </template>
   </GomniumEditPage>
-  <GomniumDialog v-if="dialog" :model-value="true" :title="title" :busy="busy" @close="dialog=false">
+  <GomniumDialog v-if="dialog" :model-value="true" :title="title" :dirty="!!(name || newParent)" :busy="busy" @close="dialog=false">
     <form id="management-form" @submit.prevent="save">
         <VTextField v-model="name" :label="t('admin.name','Name')" required maxlength="256" />
         <VSelect v-model="newParent" label="Inherits from (optional)" :items="catalog.roles" item-title="Name" item-value="ID" clearable />
     </form>
-    <template #actions><VBtn @click="dialog=false">{{t('ui.cancel','Cancel')}}</VBtn><VBtn color="primary" form="management-form" type="submit" :disabled="busy || !name.trim()">{{t('ui.save','Save')}}</VBtn></template>
+    <template #actions="{close}"><VBtn @click="close">{{t('ui.cancel','Cancel')}}</VBtn><VBtn color="primary" form="management-form" type="submit" :disabled="busy || !name.trim()">{{t('ui.save','Save')}}</VBtn></template>
   </GomniumDialog>
 </template>
