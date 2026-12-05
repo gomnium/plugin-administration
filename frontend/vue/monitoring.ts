@@ -11,7 +11,9 @@ export function monitoringApplication(t: Translate, icon: string): NavigationApp
   ] }
 }
 
-interface Pool { name: string; open: number; inUse: number; idle: number; maxOpen: number }
+export interface SlowQuery { at:string; durationMs:number; sql?:string; failed?:boolean }
+export interface SlowQueryStats { thresholdMs:number; count:number; recent?:SlowQuery[] }
+export interface Pool { slowQueries?: SlowQueryStats; name: string; open: number; inUse: number; idle: number; maxOpen: number }
 interface Cache { name: string; available: boolean; entries: number; hits: number; misses: number; payloadBytes: number | null }
 interface AttentionNotice {
   id: string; titleKey: string; detail?: string; since?: string; path?: string; critical?: boolean; scheduler?: boolean
@@ -24,6 +26,7 @@ export function attentionBadges(items: AttentionNotice[] = []) {
   }
 }
 interface Overview {
+  inspectSql?: boolean
   cors?: {enabled: boolean; origins?: string[]; methods?: string[]; headers?: string[]; exposedHeaders?: string[]; credentials: boolean; maxAgeSeconds: number}
   attention?: AttentionNotice[]
   databases: Pool[]
@@ -48,10 +51,11 @@ interface JobList { status: string; jobs: Job[] }
 export function monitoringSource(client: Client, base = '/api/settings') {
   return {
     async uptimeSummary(signal: AbortSignal) {
-      const result = await client.request<UptimeResult[] | {checks: UptimeResult[]; jobStatus: string}>(base + '/uptime?include=job', {signal})
-      return Array.isArray(result) ? {checks: result, jobStatus: 'unavailable'} : result
+      const result = await client.request<UptimeResult[] | {checks: UptimeResult[]; jobStatus: string; readOnly?:boolean}>(base + '/uptime?include=job', {signal})
+      return Array.isArray(result) ? {checks: result, jobStatus: 'unavailable', readOnly:false} : result
     },
     uptime: (signal: AbortSignal) => client.request<UptimeResult[]>(base + '/uptime', { signal }),
+    slowQueries: (pool:string, signal:AbortSignal) => client.request<SlowQueryStats>(base + '/overview?slowQueries=' + encodeURIComponent(pool), {signal}),
     overview: (signal: AbortSignal) => client.request<Overview>(base + '/overview', { signal }),
     scheduler: (signal: AbortSignal) => client.request<JobList>(base + '/scheduler', { signal })
   }

@@ -2,19 +2,24 @@ package administration
 
 import (
 	"errors"
+	"slices"
+	"strings"
+
 	"github.com/gomnium/gomnium/application"
 	nav "github.com/gomnium/gomnium/application/navigation/postgres"
-	"github.com/gomnium/gomnium/auth/apikey"
 	"github.com/gomnium/gomnium/auth/middleware/authentication"
+	authz "github.com/gomnium/gomnium/auth/middleware/rbac"
 	"github.com/gomnium/gomnium/auth/rbac"
 	policy "github.com/gomnium/gomnium/auth/rbac/store/orm"
 	"github.com/gomnium/gomnium/controller"
 	"github.com/gomnium/gomnium/router"
 	"github.com/gomnium/gomnium/server"
-	"github.com/gomnium/plugin-administration/backend/fieldreview"
 	"github.com/google/uuid"
-	"slices"
-	"strings"
+)
+
+const (
+	NavigationPointsPermission  = "navigation:edit-points"
+	NavigationDrawersPermission = "navigation:manage-drawers"
 )
 
 type management struct {
@@ -26,9 +31,15 @@ type management struct {
 }
 
 func WithManagement(p application.Plugin, s *server.Server, store *policy.Store, n nav.Store, a *rbac.Authorizer, permission string, guard router.Middleware, translations Translations) application.Plugin {
-	for _, page := range []application.Page{{MenuPosition: 40, MenuTitleKey: "admin.frontend_routes", ID: "administration.routes", Title: "Routes", Permission: permission}, {MenuPosition: 30, MenuTitleKey: "admin.roles", ID: "administration.roles", Title: "Roles", Permission: permission}, {MenuPosition: 50, MenuTitleKey: "admin.navigation", ID: "administration.navigation", Title: "Navigation", Permission: permission}, {MenuPosition: 60, MenuTitleKey: "admin.translations", ID: "administration.translations", Title: "Translations", Permission: permission}} {
+	for _, page := range []application.Page{{MenuPosition: 40, MenuTitleKey: "admin.frontend_routes", ID: "administration.routes", Title: "Routes", Permission: permission}, {MenuPosition: 30, MenuTitleKey: "admin.roles", ID: "administration.roles", Title: "Roles", Permission: permission}, {MenuPosition: 50, MenuTitleKey: "admin.navigation", ID: "administration.navigation", Title: "Navigation", InitialPermission: permission}, {MenuPosition: 60, MenuTitleKey: "admin.translations", ID: "administration.translations", Title: "Translations", Permission: permission}} {
 		p.Pages = append(p.Pages, page)
 	}
+	if p.Permissions == nil {
+		p.Permissions = map[string]string{}
+	}
+	p.Permissions[NavigationPointsPermission] = "Edit links, groups, headings and dividers in navigation drawers."
+	p.Permissions[NavigationDrawersPermission] = "Create, configure, delete and restore drawers in the navigation editor."
+	p.ActionPermissions = append(p.ActionPermissions, NavigationDrawersPermission)
 	r := s.Router()
 	base := p.Mount
 	p.AnyPermission = append(p.AnyPermission, permission)
@@ -41,51 +52,71 @@ func WithManagement(p application.Plugin, s *server.Server, store *policy.Store,
 		if err != nil {
 			return nil, err
 		}
-		s.SetFieldRequirements(fieldreview.Resolver(n.DB))
+		adapter, err := authz.New(a)
+		if err != nil {
+			return nil, err
+		}
 		m := management{translations, s, store, n, a}
-		routes := []struct {
-			id, method, path string
-			fn               controller.Func
-		}{
-			{"translations", "GET", "/translations", m.translationView}, {"fill", "POST", "/translations/fill", m.translationFill}, {"provider", "PUT", "/translations/provider", m.translationProvider}, {"suggest", "POST", "/translations/suggest", m.translationSuggest}, {"translate", "PUT", "/translations", m.translationSave}, {"language", "POST", "/translations/languages", m.translationAdd}, {"sync", "POST", "/translations/sync", m.translationSync}, {"publish", "POST", "/translations/publish", m.translationPublish},
-			{"previewreviews", "POST", "/roles/field-preview", m.previewReviews}, {"fieldreviews", "GET", "/roles/field-reviews", m.reviews}, {"fieldreview", "PUT", "/roles/{id}/field-review", m.saveReview},
-			{"catalog", "GET", "/roles", m.catalog}, {"create", "POST", "/roles", m.createRole}, {"roleparent", "PUT", "/roles/{id}/parent", m.setRoleParent}, {"deleterole", "DELETE", "/roles/{id}", m.deleteRole}, {"grant", "PUT", "/roles/{id}/grant", m.grant},
-			{"delete-language", "DELETE", "/translations/languages", m.translationRemove},
-			{"frontendroutes", "PUT", "/frontend-routes", m.saveFrontendRoute},
-			{"navigation", "GET", "/navigation", m.navigation}, {"save", "POST", "/navigation", m.save}, {"remove", "DELETE", "/navigation/{id}", m.remove}, {"menu", "GET", "/menu", m.menu},
+		endpoints := controller.Endpoints{
+			{ID: "translations", Method: "GET", Path: "/translations", Handler: m.translationView},
+			{ID: "fill", Method: "POST", Path: "/translations/fill", Handler: m.translationFill},
+			{ID: "provider", Method: "PUT", Path: "/translations/provider", Handler: m.translationProvider},
+			{ID: "suggest", Method: "POST", Path: "/translations/suggest", Handler: m.translationSuggest},
+			{ID: "translate", Method: "PUT", Path: "/translations", Handler: m.translationSave},
+			{ID: "language", Method: "POST", Path: "/translations/languages", Handler: m.translationAdd},
+			{ID: "sync", Method: "POST", Path: "/translations/sync", Handler: m.translationSync},
+			{ID: "publish", Method: "POST", Path: "/translations/publish", Handler: m.translationPublish},
+			{ID: "previewreviews", Method: "POST", Path: "/roles/field-preview", Handler: m.previewReviews},
+			{ID: "fieldreviews", Method: "GET", Path: "/roles/field-reviews", Handler: m.reviews},
+			{ID: "fieldreview", Method: "PUT", Path: "/roles/{id}/field-review", Handler: m.saveReview},
+			{ID: "catalog", Method: "GET", Path: "/roles", Handler: m.catalog},
+			{ID: "create", Method: "POST", Path: "/roles", Handler: m.createRole},
+			{ID: "roleparent", Method: "PUT", Path: "/roles/{id}/parent", Handler: m.setRoleParent},
+			{ID: "deleterole", Method: "DELETE", Path: "/roles/{id}", Handler: m.deleteRole},
+			{ID: "grant", Method: "PUT", Path: "/roles/{id}/grant", Handler: m.grant},
+			{ID: "delete-language", Method: "DELETE", Path: "/translations/languages", Handler: m.translationRemove},
+			{ID: "frontendroutes", Method: "PUT", Path: "/frontend-routes", Handler: m.saveFrontendRoute},
+			{ID: "navigation", Method: "GET", Path: "/navigation", Handler: m.navigation},
+			{ID: "save", Method: "POST", Path: "/navigation", Handler: m.save},
+			{ID: "remove", Method: "DELETE", Path: "/navigation/{id}", Handler: m.remove},
+		}
+		// A host may install the read-only route without enabling this editor.
+		// Keep compatibility with hosts that relied on the plugin registration.
+		if mounted, err := r.RouteByPattern("GET", "/api/administration/menu"); errors.Is(err, router.ErrNotFound) {
+			endpoints = append(endpoints, controller.Endpoint{ID: "menu", Method: "GET", Path: "/menu", Handler: m.menu})
+		} else if err != nil || mounted.Access != router.Secure {
+			return nil, errors.New("administration requires a secure menu endpoint")
+		}
+		for i := range endpoints {
+			e := &endpoints[i]
+			e.Label = e.ID
+			switch e.ID {
+			case "navigation", "save":
+				e.Route.InitialPermission = permission
+			case "remove":
+				e.Route = adapter.Protect(e.Route, NavigationPointsPermission)
+			case "menu":
+				// Read-only role projection for authenticated browser accounts.
+			default:
+				e.Route.Permissions = []string{permission}
+				e.Route.Middleware = []router.Middleware{guard}
+			}
+			if e.ID == "fieldreview" || e.ID == "save" {
+				// Full review schemas and two drawer snapshots can exceed 8 KiB.
+				e.Options = []controller.Option{func(o *controller.Options) error {
+					o.MaxBodyBytes = 1 << 20
+					return nil
+				}}
+			}
 		}
 		meta := controller.Metadata{ID: "management", Title: "Administration", SourceLanguage: "en"}
-		for _, v := range routes {
-			meta.Actions = append(meta.Actions, controller.ActionMetadata{ID: v.id, Label: v.id, RouteNames: []string{"management." + v.id}})
-		}
-		d, err := controller.NewDescriptor(meta)
+		b, _, err := endpoints.Mount(r, g, meta, func(o *controller.Options) error {
+			o.RejectUnknownFields = true
+			o.MaxBodyBytes = 8192
+			return nil
+		})
 		if err != nil {
 			return nil, err
-		}
-		b, err := controller.NewBindings(r, d)
-		if err != nil {
-			return nil, err
-		}
-		for _, v := range routes {
-			action, err := b.Bind("management", v.id, v.fn, func(o *controller.Options) error {
-				o.RejectUnknownFields = true
-				o.MaxBodyBytes = 8192
-				if v.id == "fieldreview" {
-					o.MaxBodyBytes = 1024 * 1024
-				}
-				return nil
-			})
-			if err != nil {
-				return nil, err
-			}
-			opts := router.RouteOptions{Name: "management." + v.id}
-			if v.id != "menu" {
-				opts.Permissions = []string{permission}
-				opts.Middleware = []router.Middleware{guard}
-			}
-			if err = action.Handle(g, v.method, v.path, opts); err != nil {
-				return nil, err
-			}
 		}
 		return func() error {
 			if finish != nil {
@@ -105,7 +136,8 @@ func (m management) catalog(c *controller.Context) error {
 	if err != nil {
 		return accountError(err)
 	}
-	response := map[string]any{"roles": data.Roles, "permissions": data.Permissions, "grants": data.Grants, "mappings": m.server.GridPermissionMappings()}
+	mappings := m.server.GridPermissionMappings()
+	response := map[string]any{"roles": data.Roles, "permissions": data.Permissions, "grants": data.Grants, "mappings": mappings}
 	definitions, err := m.server.ApplicationPermissionDefinitions()
 	if err != nil {
 		return err
@@ -151,13 +183,16 @@ func (m management) catalog(c *controller.Context) error {
 		if err := rows.Err(); err != nil {
 			return accountError(err)
 		}
-		reviews, err := applicableReviews(ctx, m.nav.DB, m.server)
+		reviews, err := applicableReviews(ctx, m.nav.DB, mappings)
 		if err != nil {
 			return accountError(err)
 		}
 		schemas := m.server.GridReviewFields()
 		pending := map[string]int{}
 		for _, review := range reviews {
+			if review.Inactive {
+				continue
+			}
 			pending[review.Role] += pendingFields(schemas[review.Grid], review.Rules)
 		}
 		response["users"], response["pending"] = users, pending
@@ -295,19 +330,45 @@ func (m management) navigation(c *controller.Context) error {
 	if err != nil {
 		return accountError(err)
 	}
-	return c.JSON(200, map[string]any{"drawers": drawers, "entries": entries, "applicationModules": m.server.ApplicationModules()})
+	pages, err := m.nav.Pages(c.Request.Context(), m.server.ApplicationPages())
+	if err != nil {
+		return accountError(err)
+	}
+	return c.JSON(200, map[string]any{"pages": pages, "drawers": drawers, "entries": entries, "applicationModules": m.server.ApplicationModules()})
 }
 func (m management) save(c *controller.Context) error {
 	var request struct {
 		nav.Entry
-		Settings *nav.DrawerChange `json:"settings"`
-		Drawer   string            `json:"drawer"`
-		Base     []nav.Entry       `json:"base"`
-		Entries  []nav.Entry       `json:"entries"`
+		Reset    bool                `json:"reset"`
+		Before   *nav.DrawerSettings `json:"before"`
+		Settings *nav.DrawerChange   `json:"settings"`
+		Drawer   string              `json:"drawer"`
+		Base     []nav.Entry         `json:"base"`
+		Entries  []nav.Entry         `json:"entries"`
 	}
 	if err := c.DecodeJSON(&request); err != nil {
 		return err
 	}
+	required := []string{NavigationPointsPermission}
+	if request.Drawer != "" && (request.Reset || request.Settings != nil) {
+		required = []string{NavigationDrawersPermission}
+		if request.Settings != nil && !request.Settings.Delete && request.Entries != nil {
+			// Older clients can send metadata and a replacement tree together.
+			required = append(required, NavigationPointsPermission)
+		}
+	}
+	principal, ok := authentication.From(c.Request)
+	if !ok {
+		return accountError(rbac.ErrUnauthenticated)
+	}
+	allowed, err := m.auth.CheckAll(c.Request.Context(), principal, required...)
+	if err != nil {
+		return accountError(err)
+	}
+	if !allowed {
+		return accountError(rbac.ErrDenied)
+	}
+
 	pages, err := m.nav.Pages(c.Request.Context(), m.server.ApplicationPages())
 	if err != nil {
 		return accountError(err)
@@ -318,8 +379,31 @@ func (m management) save(c *controller.Context) error {
 		if _, ok := pages[request.Drawer]; !ok && request.Drawer != application.StandalonePages && !custom {
 			return accountError(rbac.ErrInvalid)
 		}
+		if request.Settings != nil && !request.Settings.Delete && !request.Reset && request.Entries == nil {
+			err := m.nav.SaveDrawerSettings(c.Request.Context(), request.Drawer, *request.Settings)
+			if errors.Is(err, rbac.ErrConflict) {
+				return &controller.HTTPError{Status: 409, Code: "drawer_changed"}
+			}
+			if err != nil {
+				return accountError(err)
+			}
+			return c.NoContent(204)
+		}
 		if request.Base == nil || request.Entries == nil {
 			return accountError(rbac.ErrInvalid)
+		}
+		if request.Reset {
+			declared := m.server.ApplicationPages()[request.Drawer]
+			if custom || request.Drawer == application.StandalonePages || slices.Contains(m.server.ApplicationModules(), request.Drawer) || len(declared) == 0 || len(request.Entries) != 0 || request.Settings != nil {
+				return accountError(rbac.ErrInvalid)
+			}
+			if err := m.nav.ResetPluginDrawer(c.Request.Context(), request.Drawer, request.Base, request.Before, declared); err != nil {
+				if errors.Is(err, rbac.ErrConflict) {
+					return &controller.HTTPError{Status: 409, Code: "drawer_changed"}
+				}
+				return accountError(err)
+			}
+			return c.NoContent(204)
 		}
 		for _, e := range request.Entries {
 			if e.Target == "" {
@@ -381,67 +465,9 @@ func (m management) menu(c *controller.Context) error {
 	if !ok {
 		return accountError(rbac.ErrUnauthenticated)
 	}
-	if p.Session().Key.Provider == apikey.Provider {
-		return c.JSON(200, []nav.Entry{})
-	}
-	entries, err := m.nav.List(c.Request.Context())
+	entries, err := m.nav.Menu(c.Request.Context(), p, m.auth, m.server.ApplicationPages())
 	if err != nil {
 		return accountError(err)
-	}
-	pages, err := m.nav.Pages(c.Request.Context(), m.server.ApplicationPages())
-	if err != nil {
-		return accountError(err)
-	}
-	drawers, err := m.nav.Drawers(c.Request.Context())
-	if err != nil {
-		return accountError(err)
-	}
-	entries = slices.DeleteFunc(entries, func(e nav.Entry) bool {
-		_, installed := pages[e.Owner]
-		_, custom := drawers[e.Owner]
-		return !installed && e.Owner != application.StandalonePages && !(custom && strings.HasPrefix(e.Owner, "_drawer-"))
-	})
-	targets := map[string]application.Page{}
-	for owner, list := range pages {
-		for _, page := range list {
-			targets[owner+"/"+page.ID] = page
-		}
-	}
-	checks := []rbac.Check{}
-	indices := []int{}
-	for i, e := range entries {
-		if e.Target == "" {
-			continue
-		}
-		page, ok := targets[e.Target]
-		if !ok {
-			entries[i].Target = ""
-			continue
-		}
-		keys := []string{page.Grant}
-		if page.Permission != "" {
-			keys = append(keys, page.Permission)
-		}
-		indices = append(indices, i)
-		checks = append(checks, rbac.Check{Match: rbac.All, Keys: keys})
-	}
-	if len(checks) > 0 {
-		allowed, err := m.auth.CheckMany(c.Request.Context(), p, checks)
-		if err != nil {
-			return accountError(err)
-		}
-		for i, yes := range allowed {
-			if !yes {
-				entries[indices[i]].Target = ""
-			}
-		}
-	}
-	entries = slices.DeleteFunc(entries, func(e nav.Entry) bool { return e.Kind == "link" && e.Target == "" })
-	for i := range entries {
-		if d, ok := drawers[entries[i].Owner]; ok {
-			entries[i].Drawer = &d
-			delete(drawers, entries[i].Owner)
-		}
 	}
 	return c.JSON(200, entries)
 }

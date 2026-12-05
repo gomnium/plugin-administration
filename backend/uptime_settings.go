@@ -6,10 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
-	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -19,8 +17,13 @@ import (
 
 	"github.com/go-playground/validator/v10"
 	"github.com/gomnium/gomnium/scheduler"
+	"github.com/gomnium/gomnium/server"
 	"github.com/google/uuid"
 )
+
+const uptimeTick = 5 * time.Second
+
+var errInvalidCheck = errors.New("invalid uptime configuration")
 
 type uptimeEntry struct {
 	mode               string
@@ -33,7 +36,7 @@ type uptimeEntry struct {
 type uptimeState struct {
 	jobID    scheduler.JobID
 	db       *sql.DB
-	path     string
+	secrets  *Secrets
 	mu       sync.Mutex
 	entries  []*uptimeEntry
 	revision string
@@ -59,7 +62,7 @@ func validCheckHost(host string) bool {
 
 func (c uptimeCheck) valid() bool {
 	c.Name = strings.TrimSpace(c.Name)
-	if checkValidator.Struct(c) != nil {
+	if checkValidator.Struct(c) != nil || (c.Query != "" && !healthQuery.MatchString(c.Query)) {
 		return false
 	}
 	switch c.Kind {
@@ -115,27 +118,26 @@ func newEntry(c uptimeCheck) *uptimeEntry {
 	return &uptimeEntry{check: c, result: uptimeResult{ID: c.ID, Name: c.Name, Kind: c.Kind, Status: "pending"}}
 }
 func loadUptime(path string) (*uptimeState, error) {
-	s := &uptimeState{path: path, revision: uuid.NewString()}
+	s := &uptimeState{}
 	if path == "" {
 		return s, nil
 	}
 	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return s, nil
-	}
 	if err != nil {
 		return nil, err
 	}
 	var checks []uptimeCheck
-	if err = json.Unmarshal(data, &checks); err != nil {
-		return nil, err
+	if err = json.Unmarshal(data, &checks); err != nil || len(checks) > 64 {
+		return nil, errInvalidCheck
 	}
-	ids := map[string]bool{}
+	ids, names := map[string]bool{}, map[string]bool{}
 	for _, c := range checks {
-		if !c.valid() || c.ID == "" || ids[c.ID] {
-			return nil, errors.New("invalid uptime configuration")
+		id, err := uuid.Parse(c.ID)
+		if err != nil || !c.valid() || ids[id.String()] || names[c.Name] {
+			return nil, errInvalidCheck
 		}
-		ids[c.ID] = true
+		c.ID = id.String()
+		ids[c.ID], names[c.Name] = true, true
 		s.entries = append(s.entries, newEntry(c))
 	}
 	return s, nil
@@ -173,7 +175,7 @@ func (s *uptimeState) due(now time.Time) []*uptimeEntry {
 		if now.Sub(s.lastView) < 35*time.Second {
 			interval = e.check.Heartbeat
 		}
-		if interval > 0 && now.Truncate(time.Minute).Sub(e.lastScheduled) >= time.Duration(interval)*time.Second {
+		if interval > 0 && now.Truncate(uptimeTick).Sub(e.lastScheduled) >= time.Duration(interval)*time.Second {
 			due = append(due, e)
 		}
 	}
@@ -185,7 +187,7 @@ func (s *uptimeState) due(now time.Time) []*uptimeEntry {
 		if now.Sub(s.lastView) < 35*time.Second {
 			e.mode = "live"
 		}
-		e.lastScheduled = now.Truncate(time.Minute)
+		e.lastScheduled = now.Truncate(uptimeTick)
 	}
 	return due
 }
@@ -260,122 +262,12 @@ func probeResult(c uptimeCheck, prev uptimeResult, folders []folderResult, err e
 	}
 	return r
 }
-func (s *uptimeState) register(worker scheduler.Provider) error {
-	id, err := worker.Add(scheduler.JobSpec{Name: "Uptime checks", Tags: []string{"uptime"}, Schedule: scheduler.Interval(time.Minute), Singleton: false}, s.run)
+func (s *uptimeState) register(app *server.Server) error {
+	id, err := app.RegisterJob(scheduler.JobSpec{Name: "Uptime checks", Tags: []string{"uptime"}, Schedule: scheduler.Interval(uptimeTick), Singleton: false}, s.run)
 	if err == nil {
 		s.mu.Lock()
 		s.jobID = id
 		s.mu.Unlock()
 	}
 	return err
-}
-
-type uptimeEdit struct {
-	Revision string
-	Check    uptimeCheck
-	Delete   bool
-}
-
-func (s *uptimeState) settings(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Type", "application/json")
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if r.Method == http.MethodPut {
-		var edit uptimeEdit
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&edit); err != nil {
-			http.Error(w, "invalid settings", 400)
-			return
-		}
-		if edit.Revision != s.revision {
-			http.Error(w, "settings changed", 409)
-			return
-		}
-		c := edit.Check
-		idx := -1
-		next := append([]*uptimeEntry(nil), s.entries...)
-		for i, e := range next {
-			if e.check.ID == c.ID {
-				idx = i
-				break
-			}
-		}
-		if c.ID != "" && idx < 0 {
-			http.Error(w, "unknown check", 404)
-			return
-		}
-		if edit.Delete {
-			if idx < 0 {
-				http.Error(w, "unknown check", 404)
-				return
-			}
-			next = append(next[:idx], next[idx+1:]...)
-		} else {
-			if idx >= 0 && c.Password == "" {
-				old := next[idx].check
-				if old.Target == c.Target && old.User == c.User && old.Kind == c.Kind && old.HostKey == c.HostKey {
-					c.Password = old.Password
-				}
-			}
-			if !c.valid() {
-				http.Error(w, "invalid check settings", 400)
-				return
-			}
-			for i, e := range next {
-				if i != idx && e.check.Name == c.Name {
-					http.Error(w, "duplicate name", 400)
-					return
-				}
-			}
-			if idx < 0 {
-				if len(next) >= 64 {
-					http.Error(w, "check limit reached", 400)
-					return
-				}
-				c.ID = uuid.NewString()
-				next = append(next, newEntry(c))
-			} else {
-				next[idx] = newEntry(c)
-			}
-		}
-		checks := make([]uptimeCheck, 0, len(next))
-		for _, e := range next {
-			checks = append(checks, e.check)
-		}
-		if err := s.persist(checks); err != nil {
-			http.Error(w, "cannot save uptime settings", 500)
-			return
-		}
-		s.entries = next
-		s.revision = uuid.NewString()
-	}
-	checks := make([]uptimeCheck, 0, len(s.entries))
-	for _, e := range s.entries {
-		c := e.check
-		c.Password = ""
-		checks = append(checks, c)
-	}
-	json.NewEncoder(w).Encode(map[string]any{"revision": s.revision, "checks": checks})
-}
-func (s *uptimeState) persist(checks []uptimeCheck) error {
-	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(dir, ".uptime-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	err = json.NewEncoder(f).Encode(checks)
-	closeErr := f.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	return os.Rename(f.Name(), s.path)
 }

@@ -3,8 +3,6 @@ package administration
 import (
 	"context"
 	"errors"
-	"github.com/gomnium/gomnium/router"
-	"github.com/gomnium/gomnium/server"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,7 +12,9 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/gomnium/gomnium/cache"
+	"github.com/gomnium/gomnium/router"
 	"github.com/gomnium/gomnium/scheduler"
+	"github.com/gomnium/gomnium/server"
 )
 
 func TestMonitoringUsesLiveProviders(t *testing.T) {
@@ -24,7 +24,8 @@ func TestMonitoringUsesLiveProviders(t *testing.T) {
 	db.SetMaxOpenConns(4)
 	c := server.DefaultConfig()
 	c.Cache.Default = "local"
-	c.Cache.Providers = map[string]server.ProviderConfig{"local": {Provider: "memory"}}
+	c.Cache.Providers = map[string]server.ProviderConfig{"local": {Provider: "memory"}, "disabled": {Disabled: true}}
+	c.Database.Connections = map[string]server.ProviderConfig{"unused": {Disabled: true}}
 	c.Scheduler.Enabled = true
 	c.Scheduler.DatabaseCheckInterval = time.Minute
 	s := newApp(t, server.Options{Config: c, Databases: map[string]server.DatabaseResource{"primary": {DB: db}}})
@@ -38,7 +39,7 @@ func TestMonitoringUsesLiveProviders(t *testing.T) {
 	conn, err := db.Conn(t.Context())
 	must(t, err)
 	defer conn.Close()
-	mtr := monitor{app: s, databases: []string{"primary"}, caches: []string{"local"}}
+	mtr := monitor{app: s, databases: s.DatabaseNames(), caches: s.CacheNames()}
 	v, err := mtr.monitorOverview(t.Context())
 	must(t, err)
 	if len(v.Databases) != 1 || v.Databases[0].InUse != 1 || v.Databases[0].MaxOpen != 4 {
@@ -173,7 +174,7 @@ func TestUptimeChipTracksRegisteredJob(t *testing.T) {
 		}
 	}
 	assertStatus("disabled")
-	must(t, m.uptime.register(worker))
+	must(t, m.uptime.register(s))
 	assertStatus("running")
 	must(t, worker.Stop(t.Context()))
 	assertStatus("stopped")

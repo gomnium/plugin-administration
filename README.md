@@ -7,9 +7,22 @@ Administration provides user and session management, database and cache monitori
 ## Install
 
 1. Pin `github.com/gomnium/plugin-administration` in the host. Skeleton uses the same submodule for Go and Vue.
-2. Register `administration.Administration(app, cfg, authorization.Require(administration.ReadPermission), accountService, accountGrid, apiKeyStore)` using the `backend` Go package. The framework supplies the account service and grid. Install the framework authentication, session activity and account administration and API-key migrations.
-3. Register `administrationPlugin(icon)` from `@gomnium/plugin-administration-vue` and enable `administration` in the host plugin list.
-4. Publish the messages from `backend/monitoringtext.Messages(language)` with the host's locale catalogs.
+2. Configure the Go framework's `auth/postgres` runtime with your chosen management permission and browser origin. Include its histories, profile, locale, navigation and `grid/fieldreview/postgres` migrations in the host's plan. Add `administration.Histories()` when this plugin is enabled.
+3. Install authentication and field requirements on the host. Call `runtime.RegisterMaintenance(app.RegisterJob)` if the scheduler is enabled. These services work independently of the editors.
+4. Initialize uptime state with `administration.ImportUptime(ctx, db, legacyPath, secrets)`. Use an empty path for a fresh installation. Set the same key on `translations.Secrets` and supply the catalog source, editor, public directory and provider database.
+5. Use the `backend` package to build the plugin. Include it in the application registry, mount the selected plugins, synchronize page and endpoint grants, and import their messages with `Registry.ImportLocales`.
+6. Register `administrationPlugin(icon)` from `@gomnium/plugin-administration-vue` and enable the `administration` ID on the host.
+
+```go
+plugin, err := administration.New(app, cfg, administration.Options{
+    Auth: runtime,
+    Navigation: navigationStore,
+    Translations: translations,
+})
+if err != nil {
+    return err
+}
+```
 
 Grant `settings:read` for monitoring or `accounts:read` for user and session visibility. Account edits, password resets, session revocation, account status and inactivity settings each require a separate permission. The API checks grants on each request. The monitoring-only installation remains available as `administration.Plugin` and `monitorPlugin` with the `settings` application ID. Its endpoints are `/api/settings/overview` and `/api/settings/scheduler`.
 
@@ -17,7 +30,7 @@ Grant `settings:read` for monitoring or `accounts:read` for user and session vis
 
 Open **Administration → Monitoring → Uptime** and choose **Add check**. Use the row actions to edit or delete a check. Both the Dashboard and Uptime show the latest results. A check can be up, retrying, down or backlogged. A down or backlogged check also appears under **Attention needed**.
 
-Set the active and idle heartbeat for each check in seconds. The defaults are 60 seconds while viewed and zero when idle. Set the idle heartbeat to 300, 600 or 3600 for occasional background checks. Visible monitoring pages renew a shared 35-second activity window by fetching cached results every 10 seconds. A scheduler task admits due checks once per minute, up to four concurrent probes per application instance. The timeout covers the probe. Three retries allow three more heartbeat attempts after the first failure. A successful response clears the failure count.
+Set the active and idle heartbeat for each check in seconds. The defaults are 60 seconds while viewed and zero when idle. Set the idle heartbeat to 300, 600 or 3600 for occasional background checks. Visible monitoring pages renew a shared 35-second activity window by fetching cached results every 10 seconds. A scheduler task admits due checks every five seconds, up to four concurrent probes per application instance. The timeout covers the probe. Three retries allow three more heartbeat attempts after the first failure. A successful response clears the failure count.
 
 | Check | What is measured |
 | --- | --- |
@@ -30,7 +43,17 @@ Set the active and idle heartbeat for each check in seconds. The defaults are 60
 
 Database connections accept separate host, port, user, password and database values or an imported connection URI. Use a monitoring account with read access. The default query is `SELECT 1`. A constant SELECT or `SELECT COUNT(*) FROM schema.table` is supported. Success means the query completed.
 
-Skeleton stores check definitions in PostgreSQL through the Administration migration. On first startup it imports the existing local uptime JSON file, if present, in one transaction. The database grid exposes check names and protocols. Runtime status, timing, and folder counts come from the latest probe. Credentials stay in the management path and passwords are omitted from responses. Protect access to the database and its backups. Probe results and the start time of the current incident are held in memory. Configure one active scheduler instance for probes.
+The database-backed installation stores definitions, the latest ten heartbeats, the most recent downtime and per-user acknowledgements in PostgreSQL. Use one scheduler instance for probes. The monitoring-only installer reads no files and exposes no editing or acknowledgement endpoints. Use `MonitoringFromFile` with an explicit host-owned filename for read-only probes. File-backed history lives in memory. The former file settings API is retired.
+
+### Protect stored settings
+
+Pass a random 32-byte key encoded as standard base64 to `NewSecrets`, then supply the result through `Options.Translations.Secrets`. Keep the key outside the database. Use the same key for initialization and all processes sharing the installation. With an empty key, only settings without confidential values can be saved.
+
+Stored probe passwords, HTTP bodies and URL parameters, and translation provider passwords and API keys use AES-256-GCM with random nonces. Ciphertext is bound to its destination and purpose. Editing responses omit those values. Names, URL paths, usernames and SQL health queries are readable metadata. File-based probes use the contents of the explicitly supplied file as written. Restrict access to that file.
+
+- Call `ImportUptime(ctx, db, path, secrets)` when the installation is enabled. An empty path initializes storage without reading a file. Only the first initialization can import legacy JSON. It never rewrites the source file.
+- For an existing database with plaintext credentials, stop old processes, back up the database and apply pending migrations. Explicitly run `EncryptLegacySettings(ctx, db, secrets)` before serving requests. It verifies existing ciphertext and upgrades plaintext atomically. Repeating the upgrade with the same key is safe.
+- Preserve the key separately for restores. The upgrade leaves old backups untouched. Automatic key rotation is unavailable.
 
 ## Service accounts
 

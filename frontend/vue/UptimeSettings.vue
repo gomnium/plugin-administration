@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import {computed,ref} from 'vue'
-import {VAlert,VBtn,VTooltip,VSelect,VTextField,VTextarea} from 'vuetify/components'
+import {VAlert,VBtn,VCheckbox,VTooltip,VSelect,VTextField,VTextarea} from 'vuetify/components'
 import {GomniumDialog,useTranslate,type Client} from '@gomnium/vue'
 const props=defineProps<{client:Client}>(),emit=defineEmits<{saved:[]}>(),t=useTranslate()
 import { blank, fieldErrors, type Check } from './uptimeForm.js'
-type Document={revision:string;check:Check}
+type Document={revision:string;check:Check;hasBody?:boolean;hasQuery?:boolean;hasPassword?:boolean}
+const savedSecrets=ref<Pick<Document,'hasBody'|'hasQuery'|'hasPassword'>>({})
+const clearBody=ref(false),clearQuery=ref(false),clearPassword=ref(false)
 const endpoint='/api/settings/uptime/checks/grid',protocols=['ping','http','https','sftp','smtp','postgresql','mysql','mariadb','sqlserver']
 const revision=ref(''),original=ref<Check>(),draft=ref(blank()),dialog=ref(false),busy=ref(false),error=ref('')
 const duplicate=ref<string>(),ready=ref(false)
@@ -40,6 +42,7 @@ function field(key: string, interactionKey = key) {
 }
 const invalid=computed(()=>Object.keys(errors.value).length>0)
 async function open(id=''){
+ savedSecrets.value={};clearBody.value=clearQuery.value=clearPassword.value=false
  touched.value.clear();rejectedHost.value=''
  dialog.value=true;error.value='';duplicate.value=undefined;revision.value='';original.value=undefined
  draft.value=blank();readAddress();ready.value=!id
@@ -47,6 +50,7 @@ async function open(id=''){
  busy.value=true
  try{
    const doc=await props.client.request<Document>(endpoint+'/edit/id/'+encodeURIComponent(id))
+   savedSecrets.value={hasBody:doc.hasBody,hasQuery:doc.hasQuery,hasPassword:doc.hasPassword}
    revision.value=doc.revision;original.value=doc.check
    draft.value={...doc.check,Folders:(doc.check.Folders??[]).map(f=>({...f}))}
    readAddress();ready.value=true
@@ -78,10 +82,11 @@ async function save(){
  busy.value=true;error.value=''
  try{
   const id=draft.value.ID
-  await props.client.request(id?endpoint+'/edit/id/'+encodeURIComponent(id):endpoint+'/create',{method:id?'PATCH':'POST',body:{revision:revision.value,check:draft.value}})
+  await props.client.request(id?endpoint+'/edit/id/'+encodeURIComponent(id):endpoint+'/create',{method:id?'PATCH':'POST',body:{revision:revision.value,check:draft.value, ...(clearQuery.value ? {clearQuery:true} : {}), ...(clearBody.value ? {clearBody:true} : {}), ...(clearPassword.value ? {clearPassword:true} : {})}})
   dialog.value=false;emit('saved')
  }catch(e){
  if((e as Error).message==='invalid_check_hostname'){rejectedHost.value=hostInput.value;touched.value.add(draft.value.Kind==='ping'?'Target':'host');return}
+ if((e as Error).message==='administration_key_required'){error.value=t('monitor.key_required');return}
  if((e as Error).message==='duplicate_check_name'){duplicate.value=draft.value.Name;return}
  error.value=(e as {status?:number}).status===409?t('monitor.config_conflict','Settings changed. Reopen this menu to load the latest version.'):t('monitor.config_invalid','Could not save the check.')}
  finally{busy.value=false}
@@ -101,10 +106,14 @@ async function save(){
     <VTextField variant="outlined" v-model="draft.Password" v-bind="field('Password')" autocomplete="new-password" type="password" :label="t('monitor.password','Password')" :hint="draft.ID?t('monitor.keep_password','Leave blank to keep the password for this connection.'):undefined" persistent-hint/>
    </template>
    <template v-if="database">
+    <VCheckbox v-if="savedSecrets.hasPassword" v-model="clearPassword" :label="t('monitor.remove_password')" hide-details/>
     <VTextField variant="outlined" v-model="draft.Database" v-bind="field('Database')" :label="t('monitor.database')"/>
     <VTextField variant="outlined" v-model="draft.Query" v-bind="field('Query')" :label="t('monitor.query','Health query')" placeholder="SELECT 1" hint="SELECT 1 / SELECT COUNT(*) FROM schema.table" persistent-hint/>
    </template>
    <template v-if="web">
+    <VAlert v-if="savedSecrets.hasBody || savedSecrets.hasQuery" type="info" variant="tonal">{{t('monitor.hidden_http')}}</VAlert>
+    <VCheckbox v-if="savedSecrets.hasQuery" v-model="clearQuery" :label="t('monitor.remove_query')" hide-details/>
+    <VCheckbox v-if="savedSecrets.hasBody" v-model="clearBody" :label="t('monitor.remove_body')" hide-details/>
     <VSelect v-model="draft.Method" :items="['GET','HEAD','POST','PUT','PATCH']" label="HTTP method" @update:model-value="draft.Body='';draft.ContentType=''"/>
     <template v-if="!['GET','HEAD'].includes(draft.Method)"><VSelect v-model="draft.ContentType" :items="['application/json','application/x-www-form-urlencoded','text/plain']" label="Content-Type"/>
      <VTextarea variant="outlined" v-model="draft.Body" v-bind="field('Body')" :label="t('monitor.body','Request body')"/></template>

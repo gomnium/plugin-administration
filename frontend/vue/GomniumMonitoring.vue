@@ -1,14 +1,17 @@
 <script setup lang="ts">
+import { usePageTitle } from '@gomnium/vue'
 import { computed, ref, watch } from 'vue'
 import { VIcon, VMenu, VList, VListItem, VBtn, VChip, VProgressLinear } from 'vuetify/components'
 import { GomniumNotice, arrayGridSource, GomniumGrid, GomniumWidgetLayout, GomniumPageActions, useGomniumDateFormat, useGomniumLocale, useTranslate } from '@gomnium/vue'
 import MonitoringMetric from './MonitoringMetric.vue'
+import DatabasePanel from './DatabasePanel.vue'
 import RunningDot from './RunningDot.vue'
 import type { MonitoringPage, MonitoringSource } from './monitoring.js'
 
 import type { InactivityPolicy } from './accounts.js'
 
-const props = defineProps<{ userId: string; page: MonitoringPage; source: MonitoringSource; readPolicy?: (signal: AbortSignal) => Promise<InactivityPolicy> }>()
+const showPageTitle = usePageTitle()
+const props = defineProps<{ inspectSql?: boolean; userId: string; page: MonitoringPage; source: MonitoringSource; readPolicy?: (signal: AbortSignal) => Promise<InactivityPolicy> }>()
 const emit = defineEmits<{ select: [page: MonitoringPage]; attention: [items: Awaited<ReturnType<MonitoringSource['overview']>>['attention']]; schedulerRefreshed:[signal:AbortSignal] }>()
 const t = useTranslate(), locale = useGomniumLocale()
 const overview = ref<Awaited<ReturnType<MonitoringSource['overview']>>>()
@@ -82,7 +85,7 @@ const failures = computed(() => (detail.value?.jobs ?? []).filter(job => job.las
 </script>
 <template>
   <section class="gm-monitor" :aria-busy="busy">
-    <header><h1>{{ t(page.replace('settings.', 'monitor.')) }}</h1>
+    <header><h1 v-if="showPageTitle">{{ t(page.replace('settings.', 'monitor.')) }}</h1>
       <VChip v-if="page === 'settings.scheduler' && detail" variant="outlined" size="small"
         :color="detail.status === 'running' ? 'primary' : undefined">
         <RunningDot v-if="detail.status === 'running'" />
@@ -117,16 +120,7 @@ const failures = computed(() => (detail.value?.jobs ?? []).filter(job => job.las
           </li>
         </ul>
       </section>
-      <MonitoringMetric v-else-if="'pool' in widget" :title="t('monitor.database')"
-        icon="svg:M12 3C7 3 4 4.5 4 7v10c0 2.5 3 4 8 4s8-1.5 8-4V7c0-2.5-3-4-8-4m0 2c4 0 6 1.2 6 2s-2 2-6 2-6-1.2-6-2 2-2 6-2m-6 5c1.5.7 3.5 1 6 1s4.5-.3 6-1v2c0 .8-2 2-6 2s-6-1.2-6-2zm0 5c1.5.7 3.5 1 6 1s4.5-.3 6-1v2c0 .8-2 2-6 2s-6-1.2-6-2z"
-        :value="widget.pool.open" :label="t('monitor.open')"
-        :ratio="widget.pool.maxOpen > 0 ? widget.pool.open / widget.pool.maxOpen : undefined"
-        :gauge-label="t('monitor.open') + ' / ' + t('monitor.limit')">
-        <template #badge><VChip variant="tonal" size="small">{{ widget.pool.name }}</VChip></template>
-        <dt>{{ t('monitor.in_use') }}</dt><dd>{{ widget.pool.inUse }}</dd>
-        <dt>{{ t('monitor.idle') }}</dt><dd>{{ widget.pool.idle }}</dd>
-        <dt>{{ t('monitor.limit') }}</dt><dd>{{ widget.pool.maxOpen || t('monitor.unlimited') }}</dd>
-      </MonitoringMetric>
+      <DatabasePanel v-else-if="'pool' in widget" :key="widget.pool.name" :pool="widget.pool" :source="source" :inspect-sql="overview.inspectSql ?? inspectSql" />
       <MonitoringMetric v-else-if="'cache' in widget" :title="t('monitor.cache')"
         icon="svg:M12 2 1 8l11 6 11-6zm-8 9-2 1 10 5.5L22 12l-2-1-8 4.4zm0 5-2 1 10 5.5L22 17l-2-1-8 4.4z"
         :value="widget.cache.available ? widget.cache.entries : undefined"

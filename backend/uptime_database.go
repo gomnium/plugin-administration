@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net"
 	"reflect"
-	"time"
 
 	"github.com/gomnium/gomnium/controller"
 	"github.com/google/uuid"
@@ -15,7 +14,7 @@ import (
 )
 
 // ImportUptime imports the former settings file exactly once per database.
-func ImportUptime(ctx context.Context, db *sql.DB, development bool) error {
+func ImportUptime(ctx context.Context, db *sql.DB, legacyPath string, secrets *Secrets) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -29,25 +28,21 @@ func ImportUptime(ctx context.Context, db *sql.DB, development bool) error {
 	if err != nil {
 		return err
 	}
-	if n == 1 {
-		path, err := legacyUptimePath(development)
-		if err != nil {
-			return err
-		}
-		legacy, err := loadUptime(path)
+	if n == 1 && legacyPath != "" {
+		legacy, err := loadUptime(legacyPath)
 		if err != nil {
 			return err
 		}
 		for _, entry := range legacy.entries {
-			if err := insertCheck(ctx, tx, entry.check); err != nil {
+			if err := secrets.insertCheck(ctx, tx, entry.check); err != nil {
 				return err
 			}
 		}
 	}
 	return tx.Commit()
 }
-func insertCheck(ctx context.Context, tx *sql.Tx, c uptimeCheck) error {
-	data, err := json.Marshal(c)
+func (s *Secrets) insertCheck(ctx context.Context, tx *sql.Tx, c uptimeCheck) error {
+	data, err := s.encodeCheck(c)
 	if err != nil {
 		return err
 	}
@@ -66,7 +61,7 @@ func (s *uptimeState) refreshDefinitions(ctx context.Context) error {
 	if rev == s.revision {
 		return nil
 	}
-	rows, err := s.db.QueryContext(ctx, "SELECT revision, definition, last_probe FROM gomnium_uptime_checks ORDER BY name")
+	rows, err := s.db.QueryContext(ctx, "SELECT id, revision, definition, last_probe FROM gomnium_uptime_checks ORDER BY name")
 	if err != nil {
 		return err
 	}
@@ -78,12 +73,13 @@ func (s *uptimeState) refreshDefinitions(ctx context.Context) error {
 	var entries []*uptimeEntry
 	for rows.Next() {
 		var data, previous []byte
-		var version string
+		var id, version string
 		var c uptimeCheck
-		if err := rows.Scan(&version, &data, &previous); err != nil {
+		if err := rows.Scan(&id, &version, &data, &previous); err != nil {
 			return err
 		}
-		if err := json.Unmarshal(data, &c); err != nil {
+		c, err = s.secrets.decodeCheck(id, data)
+		if err != nil {
 			return err
 		}
 		entry := existing[c.ID]
@@ -96,7 +92,7 @@ func (s *uptimeState) refreshDefinitions(ctx context.Context) error {
 				}
 				entry.result.Name = c.Name
 				entry.result.Kind = c.Kind
-				entry.lastScheduled = entry.result.CheckedAt.Truncate(time.Minute)
+				entry.lastScheduled = entry.result.CheckedAt.Truncate(uptimeTick)
 			}
 		}
 		entries = append(entries, entry)
@@ -110,14 +106,20 @@ func (s *uptimeState) refreshDefinitions(ctx context.Context) error {
 }
 
 type checkDocument struct {
-	Revision string      `json:"revision"`
-	Check    uptimeCheck `json:"check"`
+	ClearBody     bool        `json:"clearBody,omitempty"`
+	ClearQuery    bool        `json:"clearQuery,omitempty"`
+	ClearPassword bool        `json:"clearPassword,omitempty"`
+	Revision      string      `json:"revision"`
+	Check         uptimeCheck `json:"check"`
 }
 
 func uptimeFailure(status int, code string) error {
 	return &controller.HTTPError{Status: status, Code: code}
 }
 func databaseError(err error) error {
+	if errors.Is(err, errSecretKey) {
+		return uptimeFailure(503, "administration_key_required")
+	}
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) && pg.Code == "23505" {
 		return uptimeFailure(422, "duplicate_check_name")
@@ -127,7 +129,7 @@ func databaseError(err error) error {
 	}
 	return uptimeFailure(503, "uptime_store_unavailable")
 }
-func readCheck(c *controller.Context, q interface {
+func (s *uptimeState) readCheck(c *controller.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }) (checkDocument, error) {
 	var doc checkDocument
@@ -140,17 +142,26 @@ func readCheck(c *controller.Context, q interface {
 	if err != nil {
 		return doc, databaseError(err)
 	}
-	err = json.Unmarshal(data, &doc.Check)
-	return doc, err
+	doc.Check, err = s.secrets.decodeCheck(id.String(), data)
+	if err != nil {
+		return doc, databaseError(err)
+	}
+	return doc, nil
 }
 func (s *uptimeState) detail(c *controller.Context) error {
-	doc, err := readCheck(c, s.db)
+	doc, err := s.readCheck(c, s.db)
 	if err != nil {
 		return err
 	}
-	doc.Check.Password = ""
+	public, hidden := splitCheck(doc.Check)
+	doc.Check = public
 	c.Writer.Header().Set("Cache-Control", "no-store")
-	return c.JSON(200, doc)
+	return c.JSON(200, struct {
+		checkDocument
+		HasBody     bool `json:"hasBody,omitempty"`
+		HasQuery    bool `json:"hasQuery,omitempty"`
+		HasPassword bool `json:"hasPassword,omitempty"`
+	}{doc, hidden.Body != "", hidden.URLSuffix != "", hidden.Password != ""})
 }
 func (s *uptimeState) mutate(c *controller.Context) error {
 	ctx := c.Request.Context()
@@ -182,7 +193,7 @@ func (s *uptimeState) mutate(c *controller.Context) error {
 		}
 		check.ID = uuid.NewString()
 	} else {
-		old, err := readCheck(c, tx)
+		old, err := s.readCheck(c, tx)
 		if err != nil {
 			return err
 		}
@@ -191,9 +202,7 @@ func (s *uptimeState) mutate(c *controller.Context) error {
 			if input.Revision != old.Revision {
 				return uptimeFailure(409, "uptime_conflict")
 			}
-			if check.Password == "" && check.Kind == old.Check.Kind && check.User == old.Check.User && check.Target == old.Check.Target && check.HostKey == old.Check.HostKey {
-				check.Password = old.Check.Password
-			}
+			check = input.withPrevious(old.Check)
 		}
 	}
 	if method != "DELETE" && !check.valid() {
@@ -210,11 +219,11 @@ func (s *uptimeState) mutate(c *controller.Context) error {
 	}
 	switch method {
 	case "POST":
-		err = insertCheck(ctx, tx, check)
+		err = s.secrets.insertCheck(ctx, tx, check)
 	case "PATCH":
-		data, e := json.Marshal(check)
+		data, e := s.secrets.encodeCheck(check)
 		if e != nil {
-			return e
+			return databaseError(e)
 		}
 		_, err = tx.ExecContext(ctx, "UPDATE gomnium_uptime_checks SET revision=$2,definition=$3 WHERE id=$1", check.ID, uuid.NewString(), string(data))
 	case "DELETE":

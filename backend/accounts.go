@@ -3,9 +3,7 @@ package administration
 import (
 	"errors"
 	"github.com/gomnium/gomnium/grid"
-	"github.com/gomnium/gomnium/scheduler"
 	"net/http"
-	"time"
 
 	"github.com/gomnium/gomnium/application"
 	"github.com/gomnium/gomnium/auth"
@@ -26,14 +24,14 @@ func Administration(s *server.Server, cfg server.Config, monitorRead router.Midd
 	return administrationWithMonitor(Plugin(s, cfg, monitorRead, checks...), s, cfg, accounts, buildGrid, keys)
 }
 
-// AdministrationWithUptimeSettings uses a separate permission guard for configuring probes.
+// Deprecated: Use New for editable probes. File-backed installations are read-only.
 func AdministrationWithUptimeSettings(s *server.Server, cfg server.Config, monitorRead, manage router.Middleware, accounts *admin.Service, buildGrid func(int, *controller.BoundAction, *controller.BoundAction, *controller.BoundAction) (*grid.Grid, error), keys *keys.Store, checks ...AttentionCheck) application.Plugin {
 	return administrationWithMonitor(monitoringPlugin(s, cfg, monitorRead, manage, checks...), s, cfg, accounts, buildGrid, keys)
 }
 
 // AdministrationWithDatabaseUptime mounts the persistent uptime grid and its scheduler.
 func AdministrationWithDatabaseUptime(s *server.Server, cfg server.Config, authorizer *rbac.Authorizer, permission string, monitorRead, manage router.Middleware, accounts *admin.Service, buildGrid func(int, *controller.BoundAction, *controller.BoundAction, *controller.BoundAction) (*grid.Grid, error), keys *keys.Store, checks ...AttentionCheck) application.Plugin {
-	monitor := monitoringWithStorage(s, cfg, monitorRead, manage, &uptimeAccess{authorizer, permission}, checks...)
+	monitor := monitoringWithStorage(s, cfg, monitorRead, manage, &uptimeAccess{authorizer: authorizer, permission: permission}, checks...)
 	return administrationWithMonitor(monitor, s, cfg, accounts, buildGrid, keys)
 }
 func administrationWithMonitor(p application.Plugin, s *server.Server, cfg server.Config, accounts *admin.Service, buildGrid func(int, *controller.BoundAction, *controller.BoundAction, *controller.BoundAction) (*grid.Grid, error), keys *keys.Store) application.Plugin {
@@ -45,12 +43,18 @@ func administrationWithMonitor(p application.Plugin, s *server.Server, cfg serve
 		admin.RevokePermission:     "Sign the account out of its active sessions.",
 		admin.ProfilePermission:    "Change an account’s contact profile.",
 	}
+	uptimeGrid := ""
+	for _, page := range p.Pages {
+		if page.ID == "settings.uptime" {
+			uptimeGrid = page.Grid
+		}
+	}
 	p.Pages = []application.Page{
 		{MenuPosition: 10, MenuTitleKey: "admin.users", ID: "administration.accounts", Title: "Users & sessions", Permission: admin.ReadPermission, Grid: "accounts"},
 		{MenuPosition: 20, MenuTitleKey: "keys.title", ID: "administration.service-accounts", Title: "Service accounts", Permission: apikey.ReadPermission, Grid: "service_accounts"},
 		{MenuPosition: 100, MenuTitleKey: "monitor.dashboard", MenuSection: "Monitoring", MenuSectionKey: "admin.monitoring", ID: "settings.dashboard", Title: "Dashboard", Permission: ReadPermission},
 		{MenuPosition: 110, MenuTitleKey: "monitor.scheduler", ID: "settings.scheduler", Title: "Scheduler", Permission: ReadPermission},
-		{MenuPosition: 120, MenuTitleKey: "monitor.uptime", ID: "settings.uptime", Title: "Uptime", Permission: ReadPermission, Grid: "uptime_checks"},
+		{MenuPosition: 120, MenuTitleKey: "monitor.uptime", ID: "settings.uptime", Title: "Uptime", Permission: ReadPermission, Grid: uptimeGrid},
 	}
 	monitorMount := p.Mount
 	p.AnyPermission = append(p.AnyPermission, admin.ReadPermission, apikey.ReadPermission)
@@ -72,86 +76,41 @@ func administrationWithMonitor(p application.Plugin, s *server.Server, cfg serve
 			return nil, err
 		}
 		api := &accountAPI{accounts: accounts, scheduled: cfg.Scheduler.Enabled}
-		routes := []struct {
-			id, method, path, label string
-			handler                 controller.Func
-		}{
-			{"create", "POST", "/accounts", "Add user", api.create},
-			{"summary", "GET", "/accounts/summary", "Account totals", api.summary},
-			{"schema", "GET", "/accounts/grid/schema", "Grid schema", func(c *controller.Context) error { return api.grid.ViewSchemaAction(c, grid.Table) }},
-			{"query", "POST", "/accounts/grid/query", "Grid query", func(c *controller.Context) error { return api.grid.QueryAction(c) }},
-			{"details", "GET", "/accounts/{id}", "View account", api.detail},
-			{"edit", "PATCH", "/accounts/{id}/profile", "Edit profile", api.profile},
-			{"revoke", "POST", "/accounts/{id}/revoke-sessions", "Sign out everywhere", api.revoke},
-			{"status", "PATCH", "/accounts/{id}/status", "Change status", api.status},
-			{"reset_password", "POST", "/accounts/{id}/password", "Reset local password", api.password},
-			{"inactivity", "GET", "/accounts/inactivity", "Inactivity policy", api.inactivity},
-			{"set_inactivity", "PUT", "/accounts/inactivity", "Update inactivity policy", api.setInactivity},
-		}
-		meta := controller.Metadata{ID: "accounts", Title: "Users and sessions", SourceLanguage: "en"}
-		for _, route := range routes {
-			meta.Actions = append(meta.Actions, controller.ActionMetadata{ID: route.id, Label: route.label, RouteNames: []string{"accounts." + route.id}})
-		}
-		descriptor, err := controller.NewDescriptor(meta)
-		if err != nil {
-			return nil, err
-		}
-		bindings, err := controller.NewBindings(s.Router(), descriptor)
-		if err != nil {
-			return nil, err
-		}
-		bound := map[string]*controller.BoundAction{}
-		for _, route := range routes {
-			action, err := bindings.Bind("accounts", route.id, route.handler, func(o *controller.Options) error {
-				o.RejectUnknownFields = true
-				o.StrictResponse = true
-				o.MaxBodyBytes = 32768
-				return nil
-			})
-			if err != nil {
-				return nil, err
-			}
+		route := func(id, method, path, label string, fn controller.Func) controller.Endpoint {
 			required := []string{admin.ReadPermission}
-			switch route.id {
-			case "create":
-				required = append(required, admin.CreatePermission)
-			case "edit":
-				required = append(required, admin.ProfilePermission)
-			case "status":
-				required = append(required, admin.StatusPermission)
-			case "reset_password":
-				required = append(required, admin.PasswordPermission)
-			case "revoke":
-				required = append(required, admin.RevokePermission)
-			case "inactivity", "set_inactivity":
-				required = append(required, admin.InactivityPermission)
+			if key := map[string]string{"create": admin.CreatePermission, "edit": admin.ProfilePermission, "status": admin.StatusPermission, "reset_password": admin.PasswordPermission, "revoke": admin.RevokePermission, "inactivity": admin.InactivityPermission, "set_inactivity": admin.InactivityPermission}[id]; key != "" {
+				required = append(required, key)
 			}
-			options := router.RouteOptions{Permissions: required, Name: "accounts." + route.id}
-			switch route.id {
+			opts := router.RouteOptions{Permissions: required}
+			switch id {
 			case "schema", "query", "create", "details", "edit":
-				options.Grid = "accounts"
-				options.Wildcard = "/accounts/grid/{grid...}"
-				options.Operation = route.id
-			}
-			if route.id == "status" {
-				options.Grid = "accounts"
-				options.Field = "status"
-			}
-			switch route.id {
-			case "revoke":
-				options.PreviousPattern = route.path
-				route.path = "/accounts/revoke-sessions/{id}"
-			case "reset_password":
-				options.PreviousPattern = route.path
-				route.path = "/accounts/reset-password/{id}"
+				opts.Grid, opts.Wildcard, opts.Operation = "accounts", "/accounts/grid/{grid...}", id
 			case "status":
-				options.PreviousPattern = route.path
-				route.path = "/accounts/status/{id}"
+				opts.Grid, opts.Field = "accounts", "status"
 			}
-			if err = action.Handle(group, route.method, route.path, options); err != nil {
-				return nil, err
+			if alias := map[string]string{"revoke": "revoke-sessions", "reset_password": "reset-password", "status": "status"}[id]; alias != "" {
+				opts.PreviousPattern = path
+				path = "/accounts/" + alias + "/{id}"
 			}
-			bound[route.id] = action
+			return controller.Endpoint{ID: id, Label: label, Method: method, Path: path, Handler: fn, Route: opts}
+		}
+
+		routes := controller.Endpoints{
+			route("create", "POST", "/accounts", "Add user", api.create),
+			route("summary", "GET", "/accounts/summary", "Account totals", api.summary),
+			route("schema", "GET", "/accounts/grid/schema", "Grid schema", func(c *controller.Context) error { return api.grid.ViewSchemaAction(c, grid.Table) }),
+			route("query", "POST", "/accounts/grid/query", "Grid query", func(c *controller.Context) error { return api.grid.QueryAction(c) }),
+			route("details", "GET", "/accounts/{id}", "View account", api.detail),
+			route("edit", "PATCH", "/accounts/{id}/profile", "Edit profile", api.profile),
+			route("revoke", "POST", "/accounts/{id}/revoke-sessions", "Sign out everywhere", api.revoke),
+			route("status", "PATCH", "/accounts/{id}/status", "Change status", api.status),
+			route("reset_password", "POST", "/accounts/{id}/password", "Reset local password", api.password),
+			route("inactivity", "GET", "/accounts/inactivity", "Inactivity policy", api.inactivity),
+			route("set_inactivity", "PUT", "/accounts/inactivity", "Update inactivity policy", api.setInactivity),
+		}
+		bindings, bound, err := routes.Mount(s.Router(), group, controller.Metadata{ID: "accounts", Title: "Users and sessions", SourceLanguage: "en"}, controller.StrictJSON(32768))
+		if err != nil {
+			return nil, err
 		}
 		return func() error {
 			if finish != nil {
@@ -170,17 +129,6 @@ func administrationWithMonitor(p application.Plugin, s *server.Server, cfg serve
 				return err
 			}
 			s.RegisterGrid(api.grid)
-			if cfg.Scheduler.Enabled {
-				worker, err := s.Scheduler()
-				if err != nil {
-					return err
-				}
-				if _, err = worker.Add(scheduler.JobSpec{Name: "API usage retention", Tags: []string{"administration"}, Schedule: scheduler.Interval(24 * time.Hour), Singleton: true}, keys.PruneUsage); err != nil {
-					return err
-				}
-				_, err = worker.Add(scheduler.JobSpec{Name: "Inactive accounts", Tags: []string{"administration"}, Schedule: scheduler.Interval(time.Hour), Singleton: true}, accounts.EnforceInactivity)
-				return err
-			}
 			return nil
 		}, nil
 	}

@@ -5,14 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
+	"github.com/gomnium/gomnium/auth/middleware/authentication"
+	"github.com/gomnium/gomnium/database/postgres"
 	"github.com/gomnium/gomnium/router"
 	"github.com/gomnium/gomnium/scheduler"
 	"github.com/gomnium/gomnium/server"
 )
 
 type monitor struct {
+	access            *uptimeAccess
+	manage            router.Middleware
 	app               *server.Server
 	cors              server.CORSConfig
 	databases, caches []string
@@ -34,11 +39,13 @@ func (s monitor) mount(prefix string, authorize router.Middleware) error {
 		return err
 	}
 	options := router.RouteOptions{Permissions: []string{ReadPermission}, Middleware: []router.Middleware{authorize}}
-	if err = group.GET("/overview", monitoringHandler(s.monitorOverview), options); err != nil {
+	if err = group.GET("/overview", s.overviewHandler(), options); err != nil {
 		return err
 	}
-	if err = group.POST("/uptime/{id}/acknowledge", http.HandlerFunc(s.uptime.acknowledge), options); err != nil {
-		return err
+	if s.uptime != nil && s.uptime.db != nil {
+		if err = group.POST("/uptime/{id}/acknowledge", http.HandlerFunc(s.uptime.acknowledge), options); err != nil {
+			return err
+		}
 	}
 	if err = group.GET("/uptime", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.uptime.touch()
@@ -51,7 +58,7 @@ func (s monitor) mount(prefix string, authorize router.Middleware) error {
 		if r.URL.Query().Get("include") == "job" {
 			monitoringHandler(func(ctx context.Context) (uptimeSummary, error) {
 				rows, err := s.uptime.dashboardRows(ctx, r)
-				return uptimeSummary{Checks: rows, JobStatus: s.uptimeJobStatus()}, err
+				return uptimeSummary{Checks: rows, JobStatus: s.uptimeJobStatus(), ReadOnly: s.uptime == nil || s.uptime.db == nil}, err
 			}).ServeHTTP(w, r)
 			return
 		}
@@ -60,6 +67,50 @@ func (s monitor) mount(prefix string, authorize router.Middleware) error {
 		return err
 	}
 	return group.GET("/scheduler", monitoringHandler(s.monitorJobs), options)
+}
+
+// Ordinary dashboard refreshes carry only counts. SQL is fetched explicitly
+// and requires the host's management guard in addition to dashboard access.
+func (s monitor) overviewHandler() http.Handler {
+	var details http.Handler
+	if s.manage != nil {
+		details = s.manage(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			name := r.URL.Query().Get("slowQueries")
+			if !slices.Contains(s.databases, name) {
+				http.NotFound(w, r)
+				return
+			}
+			stats := s.app.SlowQueries(name, true)
+			if stats == nil {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(stats)
+		}))
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !r.URL.Query().Has("slowQueries") {
+			monitoringHandler(func(ctx context.Context) (overview, error) {
+				v, err := s.monitorOverview(ctx)
+				// This is a display hint only. The details request always uses the guard.
+				if s.manage != nil && s.access != nil && s.access.authorizer != nil {
+					if p, ok := authentication.From(r); ok {
+						allowed, accessErr := s.access.authorizer.Check(ctx, p, s.access.permission)
+						v.InspectSQL = allowed && accessErr == nil
+					}
+				}
+				return v, err
+			}).ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		if details == nil {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		details.ServeHTTP(w, r)
+	})
 }
 
 func monitoringHandler[T any](read func(context.Context) (T, error)) http.Handler {
@@ -77,6 +128,7 @@ func monitoringHandler[T any](read func(context.Context) (T, error)) http.Handle
 }
 
 type uptimeSummary struct {
+	ReadOnly  bool           `json:"readOnly"`
 	Checks    []uptimeResult `json:"checks"`
 	JobStatus string         `json:"jobStatus"`
 }
@@ -110,11 +162,12 @@ func (s monitor) uptimeJobStatus() string {
 }
 
 type poolView struct {
-	Name    string `json:"name"`
-	Open    int    `json:"open"`
-	InUse   int    `json:"inUse"`
-	Idle    int    `json:"idle"`
-	MaxOpen int    `json:"maxOpen"`
+	SlowQueries *postgres.SlowQueryStats `json:"slowQueries,omitempty"`
+	Name        string                   `json:"name"`
+	Open        int                      `json:"open"`
+	InUse       int                      `json:"inUse"`
+	Idle        int                      `json:"idle"`
+	MaxOpen     int                      `json:"maxOpen"`
 }
 type cacheView struct {
 	Name         string  `json:"name"`
@@ -152,11 +205,12 @@ func corsSummary(c server.CORSConfig) corsView {
 }
 
 type overview struct {
-	CORS      corsView      `json:"cors"`
-	Attention []notice      `json:"attention"`
-	Databases []poolView    `json:"databases"`
-	Caches    []cacheView   `json:"caches"`
-	Scheduler schedulerView `json:"scheduler"`
+	InspectSQL bool          `json:"inspectSql"`
+	CORS       corsView      `json:"cors"`
+	Attention  []notice      `json:"attention"`
+	Databases  []poolView    `json:"databases"`
+	Caches     []cacheView   `json:"caches"`
+	Scheduler  schedulerView `json:"scheduler"`
 }
 
 func (s monitor) monitorOverview(ctx context.Context) (overview, error) {
@@ -167,7 +221,7 @@ func (s monitor) monitorOverview(ctx context.Context) (overview, error) {
 			return v, err
 		}
 		p := db.Stats()
-		v.Databases = append(v.Databases, poolView{Name: name, Open: p.OpenConnections, InUse: p.InUse, Idle: p.Idle, MaxOpen: p.MaxOpenConnections})
+		v.Databases = append(v.Databases, poolView{SlowQueries: s.app.SlowQueries(name, false), Name: name, Open: p.OpenConnections, InUse: p.InUse, Idle: p.Idle, MaxOpen: p.MaxOpenConnections})
 	}
 	for _, name := range s.caches {
 		m, lookupErr := s.app.Cache(name)

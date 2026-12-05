@@ -20,67 +20,39 @@ type keyAPI struct {
 func mountServiceAccounts(s *server.Server, group *router.Group, store *keys.Store, size int) (func() error, error) {
 	api := &keyAPI{keys: store}
 	const id = "service_accounts"
-	routes := []struct {
-		id, method, path, label string
-		fn                      controller.Func
-	}{
-		{"schema", "GET", "/grid/schema", "Service account grid schema", func(c *controller.Context) error { return api.grid.ViewSchemaAction(c, grid.Table) }},
-		{"query", "POST", "/grid/query", "Query service accounts", func(c *controller.Context) error { return api.grid.QueryAction(c) }},
-		{"capabilities", "GET", "/capabilities", "Available actions", api.capabilities}, {"roles", "GET", "/roles", "Assignable roles", api.roles},
-		{"create", "POST", "", "Create service account", api.create}, {"details", "GET", "/{id}", "Endpoint usage", api.report},
-		{"edit", "PATCH", "/{id}/limits", "Edit limits", api.limits}, {"rotate", "POST", "/{id}/rotate", "Rotate key", api.rotate},
-		{"delete", "DELETE", "/{id}", "Delete service account", api.remove},
-		{"revoke", "POST", "/{id}/revoke", "Revoke key", api.revoke},
-	}
-	meta := controller.Metadata{ID: id, Title: "Service accounts", SourceLanguage: "en"}
-	for _, r := range routes {
-		meta.Actions = append(meta.Actions, controller.ActionMetadata{ID: r.id, Label: r.label, RouteNames: []string{id + "." + r.id}})
-	}
-	d, err := controller.NewDescriptor(meta)
-	if err != nil {
-		return nil, err
-	}
-	b, err := controller.NewBindings(s.Router(), d)
-	if err != nil {
-		return nil, err
-	}
-	actions := map[string]*controller.BoundAction{}
-	for _, r := range routes {
-		a, err := b.Bind(id, r.id, r.fn, func(o *controller.Options) error {
-			o.RejectUnknownFields = true
-			o.StrictResponse = true
-			o.MaxBodyBytes = 32768
-			return nil
-		})
-		if err != nil {
-			return nil, err
-		}
-		required := store.ManagementPermissions()
-		switch r.id {
+	route := func(action, method, path, label string, fn controller.Func) controller.Endpoint {
+		opts := router.RouteOptions{Permissions: store.ManagementPermissions()}
+		switch action {
 		case "schema", "query", "details":
-			required = []string{apikey.ReadPermission}
+			opts.Permissions = []string{apikey.ReadPermission}
 		case "capabilities":
-			required = nil
+			opts.Permissions = nil
 		}
-		options := router.RouteOptions{Permissions: required, Name: id + "." + r.id}
-		switch r.id {
+		switch action {
 		case "schema", "query", "create", "details", "edit", "delete":
-			options.Grid = id
-			options.Wildcard = "/service-accounts/grid/{grid...}"
-			options.Operation = r.id
+			opts.Grid, opts.Wildcard, opts.Operation = id, "/service-accounts/grid/{grid...}", action
+		case "rotate", "revoke":
+			opts.PreviousPattern = "/service-accounts" + path
+			path = "/" + action + "/{id}"
 		}
-		switch r.id {
-		case "rotate":
-			options.PreviousPattern = "/service-accounts" + r.path
-			r.path = "/rotate/{id}"
-		case "revoke":
-			options.PreviousPattern = "/service-accounts" + r.path
-			r.path = "/revoke/{id}"
-		}
-		if err = a.Handle(group, r.method, "/service-accounts"+r.path, options); err != nil {
-			return nil, err
-		}
-		actions[r.id] = a
+		return controller.Endpoint{ID: action, Label: label, Method: method, Path: "/service-accounts" + path, Handler: fn, Route: opts}
+	}
+
+	routes := controller.Endpoints{
+		route("schema", "GET", "/grid/schema", "Service account grid schema", func(c *controller.Context) error { return api.grid.ViewSchemaAction(c, grid.Table) }),
+		route("query", "POST", "/grid/query", "Query service accounts", func(c *controller.Context) error { return api.grid.QueryAction(c) }),
+		route("capabilities", "GET", "/capabilities", "Available actions", api.capabilities),
+		route("roles", "GET", "/roles", "Assignable roles", api.roles),
+		route("create", "POST", "", "Create service account", api.create),
+		route("details", "GET", "/{id}", "Endpoint usage", api.report),
+		route("edit", "PATCH", "/{id}/limits", "Edit limits", api.limits),
+		route("rotate", "POST", "/{id}/rotate", "Rotate key", api.rotate),
+		route("delete", "DELETE", "/{id}", "Delete service account", api.remove),
+		route("revoke", "POST", "/{id}/revoke", "Revoke key", api.revoke),
+	}
+	b, actions, err := routes.Mount(s.Router(), group, controller.Metadata{ID: id, Title: "Service accounts", SourceLanguage: "en"}, controller.StrictJSON(32768))
+	if err != nil {
+		return nil, err
 	}
 	return func() error {
 		if _, err := b.Finalize(); err != nil {
